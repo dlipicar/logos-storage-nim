@@ -90,7 +90,8 @@ method mapNatPorts*(
 ): Future[Option[(Port, MappingProtocol)]] {.
     async: (raises: [CancelledError]), base, gcsafe
 .} =
-  if m.stopped or m.natConfig.hasExtIp:
+  # With NatNone, port mapping is off: libplum is never started.
+  if m.stopped or m.natConfig.hasExtIp or m.natConfig.nat == NatStrategy.NatNone:
     return none((Port, MappingProtocol))
 
   # If the mapping is still live, return the stored port without recreating.

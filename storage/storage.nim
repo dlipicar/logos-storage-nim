@@ -72,6 +72,7 @@ type
     holePunchHandler: Option[connmanager.PeerEventHandler]
     bootstrapNodes: seq[SignedPeerRecord]
     mixTransport: MixTransport
+    isListening: bool
     isStarted: bool
 
   StoragePrivateKey* = libp2p.PrivateKey # alias
@@ -150,9 +151,15 @@ proc startMixTransport*(
     raise newException(StorageError, "Failed to start MixTransport: " & error)
   s.mixTransport = mixTransport
 
-proc start*(self: StorageServer) {.async.} =
-  if self.isStarted:
-    warn "Storage server already started, skipping"
+proc startListening*(self: StorageServer) {.async.} =
+  ## The first half of `start`: the repo store, maintenance, the switch, mix
+  ## and the storage node. Once it returns, the switch listens. It waits on no
+  ## dial: the AutoNAT server dials, which can wait on a dead peer, are
+  ## `startNetwork`'s. Kademlia's bootstrap, which `switch.start` launches in
+  ## the background, may still dial the bootstrap nodes. `stop` may follow
+  ## either half.
+  if self.isListening:
+    warn "Storage server already listening, skipping"
     return
 
   trace "Starting Storage node", config = $self.config
@@ -242,6 +249,18 @@ proc start*(self: StorageServer) {.async.} =
       # Refresh peerInfo to reflect the newly announced mix address.
       await peerInfo.update()
 
+  self.isListening = true
+
+proc startNetwork*(self: StorageServer) {.async.} =
+  ## The second half of `start`: the AutoNAT server dials, AutoNAT's start and
+  ## the REST server. It runs after `startListening`.
+  if not self.isListening:
+    raise newException(StorageError, "startNetwork called before startListening")
+
+  if self.isStarted:
+    warn "Storage server already started, skipping"
+    return
+
   # Connect to the Autonat servers (currently bootsrap nodes) in order to
   # have connected peers for Autonat. The dials are run concurrently in case of
   # a dead autonat server that could timeout.
@@ -272,8 +291,19 @@ proc start*(self: StorageServer) {.async.} =
 
   self.isStarted = true
 
+proc start*(self: StorageServer) {.async.} =
+  ## `startListening`, then `startNetwork`.
+  if self.isStarted:
+    warn "Storage server already started, skipping"
+    return
+
+  if not self.isListening:
+    await self.startListening()
+
+  await self.startNetwork()
+
 proc stop*(s: StorageServer) {.async.} =
-  if not s.isStarted:
+  if not s.isListening:
     warn "Storage is not started"
     return
 
@@ -324,6 +354,7 @@ proc stop*(s: StorageServer) {.async.} =
   let res = await noCancel allDone[void](futures)
 
   s.isStarted = false
+  s.isListening = false
 
   if res.failed.len > 0:
     error "Failed to stop Storage node", failures = res.failed.len
