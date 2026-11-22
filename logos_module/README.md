@@ -68,6 +68,47 @@ A peer whose machine vanishes sends no close. Its connection stays open until li
 idle timeout, so `offline` can come up to about 5.5 minutes after such a loss ([DECISIONS G427];
 `src/module/readiness.nim`).
 
+## Serving `lcn.storage_fetch`
+
+The module serves the Package Manager's reads (`src/module/fetchserve.nim`; [DECISIONS G428]):
+- **The locator** is the binary form of a manifest CID: CIDv1, storage's manifest codec. Bytes that
+  are not a CID, or a CID of another codec, answer `invalid-locator`. A manifest CID whose bytes do not
+  decode as a manifest answers `unavailable` ([DECISIONS G5]).
+- **The bytes go back in the call's own Response,** over the caller's route. Nothing relays them
+  through the Runtime.
+- **Reads retrieve an object from its start.** A read that misses a block waits on the object's one
+  background download, which all reads of the object share. A read at an offset waits for the bytes
+  before it, so a consumer that reads in order waits only for its own range.
+- **The bounds.** A manifest lookup waits at most `fetch.lookup_timeout_ms` (60 s; over mix,
+  `fetch.private_lookup_timeout_ms`, 120 s) and is cancelled then. A direct read then waits
+  `fetch.read_timeout_ms` (60 s) for its blocks; a private read waits until 180 s after its call
+  began. A read at its bound answers `unavailable`, and its `detail` says how many blocks the download
+  holds. The download goes on, and a retry of the same offset joins it.
+- **The module's own downloads.** With no read waiting, one ends after `fetch.download_idle_ms`
+  (30 s). A cancelled read that was the only one waiting ends it at once. At most four run at once: a
+  read that would start a fifth answers `unavailable`, "too many objects downloading". A download an
+  operator's `storage.fetch` started is never ended by these rules, and does not count.
+- **Advertising off.** Fetched manifests are stored with advertising off, so neither a manifest nor
+  its blocks are announced or served to peers. Fetched blocks take the block TTL and count against
+  the quota. A read that needs a new download while the quota has no room for one block answers
+  `unavailable`.
+- **A block that leaves the local store** (its TTL expired) under a running download: the module
+  ends its own download and starts a new one, which fetches only what the store lacks. Every read
+  waiting on the old one moves to the new one. A block that leaves again in the same call, or under an
+  operator's download, answers `unavailable`.
+- **A limit, a batch partly delivered:** a block that arrived in a batch only partly delivered, and left
+  the store before the rest of that batch arrived, is not seen as gone. A read waiting on it waits out
+  its bound. Once the batch completes, the next read sees the download past the block and replaces it.
+- **A limit, one peer search per 3 s:** storage searches for an object's providers at most once every
+  3 s, for all downloads together. A download that stalls, because no peer offers the blocks it needs,
+  retries its search about every 3 s and takes that slot each time. While one runs, a download of
+  another object, or a manifest lookup, may wait long for its first search: 12 s, and over 30 s, in the
+  module's tests. A read of it can wait out its bound. The module's own stalled download ends by the
+  idle rule, 30 s after the last read that waited on it (upstream draft #216).
+- **While not `ready`,** an object whose manifest and needed blocks are all local is served; any other
+  read answers `not-ready`. `storage.stop` and destroy end waiting reads at once (`unavailable`), and
+  until a `storage.start` every read answers `not-ready`.
+
 ## `library_version` in a build without storage's git history
 
 `library_version` answers storage's `storageVersion` and `storageRevision` (`storage/conf.nim`). Storage
