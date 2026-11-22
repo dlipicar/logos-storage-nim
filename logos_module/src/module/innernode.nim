@@ -40,12 +40,11 @@ import pkg/storage/node
 import pkg/storage/storage
 from pkg/storage/blockexchange/engine/engine import detach
 from pkg/storage/downloadtransport import DownloadTransport
-from pkg/storage/nat import stop
+from pkg/storage/nat import NatConfig, stop
 from pkg/storage/stores/maintenance import stop
 from pkg/storage/stores/repostore import stop
 from pkg/storage/utils/fileutils import checkAndCreateDataDir
 from pkg/storage/utils/keyutils import setupKey
-from pkg/storage/utils/natutils import NatConfig
 
 import ./natdefault
 
