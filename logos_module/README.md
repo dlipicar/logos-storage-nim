@@ -57,7 +57,12 @@ switch's stop raced against 5 s ([DECISIONS G432]). It reads two private fields,
 order of start or stop, would not, so it needs this reading. `tests/test_innernode`'s failed-start
 case shows the remedy.
 
-## Readiness: the limit for a vanished host
+## Readiness: one tick after `_init`, and the limit for a vanished host
+
+`ready` never comes inside `_init`. The readiness poll's first tick comes one tick, 1 s, after `_init`
+returns, so a change is always published after `_init` or `storage.start` has returned. A node with a
+reachable bootstrap node is `ready` about 1 s after `_init`: over `tests/test_module_cycles`' 50 cycles,
+the median was 1008 ms on Linux and 1030 ms on the Mac ([DECISIONS G427]).
 
 A peer whose machine vanishes sends no close. Its connection stays open until libp2p's five-minute
 idle timeout, so `offline` can come up to about 5.5 minutes after such a loss ([DECISIONS G427];
