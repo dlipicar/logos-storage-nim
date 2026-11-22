@@ -8,5 +8,4 @@ import libplum/libplum
 export plum, libplum, results, options, net
 
 type NatStrategy* = enum
-  NatAuto ## Maps a port on the router (UPnP, NAT-PMP or PCP) when not reachable.
-  NatNone ## Never asks the router for a port mapping.
+  NatAuto

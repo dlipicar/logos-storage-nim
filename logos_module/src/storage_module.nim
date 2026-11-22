@@ -2,7 +2,7 @@
 ## §3.6, §3.8; G425, G430). Every handler runs on the context's module thread, where
 ## the inner node lives.
 ##
-## N-4.2's part: the configuration, the inner node's two phases and readiness,
+## N-4.2's part: the configuration, the inner node's start and readiness,
 ## `storage.start` / `stop` / `status`, the info methods, `fetch_readiness`, and
 ## `destroyModule` in §3.8's order. The data methods answer `failed`, "not built",
 ## until N-4.4. `stat_object` and `read_object` answer `not-ready` while the node is
@@ -148,7 +148,7 @@ func toLogLevel(level: StorageLogLevel): LogLevel =
   of StorageLogLevelKind.Error: LogLevel.ERROR
   of StorageLogLevelKind.Fatal: LogLevel.FATAL
 
-# The node's phases -------------------------------------------------------------------
+# The node's start -------------------------------------------------------------------
 
 proc onReadiness(m: StorageModule): ReadinessChanged =
   ## Publishes `fetch_readiness_changed_event` (STORAGE-FETCH §4), except while the
@@ -170,9 +170,8 @@ proc rules(m: StorageModule): ReadinessRules =
     networkPhaseTimeout: m.settings.fetch.networkPhaseTimeout,
   )
 
-proc beginNetwork(m: StorageModule) =
-  ## After the listening phase: the network phase and a new readiness poll.
-  m.node.startNetworkPhase()
+proc beginReadiness(m: StorageModule) =
+  ## After the start: a new readiness poll.
   m.poll = ReadinessPoll.new(m.node, m.rules, m.onReadiness)
   m.poll.start()
   m.state = NodeState.running
@@ -180,28 +179,28 @@ proc beginNetwork(m: StorageModule) =
 proc startNode(
     m: StorageModule
 ): Future[Result[void, StorageFailure]] {.async: (raises: []).} =
-  ## The listening phase, then the network phase. `still-stopping` and `unclean-stop`
-  ## come from the inner node's own checks.
-  let listened =
+  ## The inner node's start, then readiness. `still-stopping` and `unclean-stop` come
+  ## from the inner node's own checks.
+  let started =
     try:
-      await m.node.startListening()
+      await m.node.start()
     except CancelledError:
       return err(storageFailure(StorageFailureCodeKind.Failed, "cancelled"))
-  if listened.isErr:
-    let e = listened.error
+  if started.isErr:
+    let e = started.error
     if e of StillStoppingError:
       return err(storageFailure(StorageFailureCodeKind.Still_stopping, e.msg))
     if e of UncleanStopError:
       return err(storageFailure(StorageFailureCodeKind.Unclean_stop, e.msg))
     return err(storageFailure(StorageFailureCodeKind.Failed, e.msg))
-  m.beginNetwork()
+  m.beginReadiness()
   ok()
 
 proc stopNode(
     m: StorageModule, budget: Duration
 ): Future[StopReport] {.async: (raises: []).} =
   ## §3.8's order once the transfers are gone: the readiness poll, then the inner
-  ## node's stop (network phase, Kademlia's stop, `StorageServer.stop` and `close`,
+  ## node's stop (Kademlia's stop, `StorageServer.stop` and `close`,
   ## then the wait for Kademlia until `budget` from now).
   let began = Moment.now()
   if not m.poll.isNil:
@@ -220,7 +219,6 @@ proc runStop(
   if report.openAfter.len > 0 or not report.kadStopped:
     warn "storage_module: stop left work",
       kadStopped = report.kadStopped,
-      networkJoined = report.networkJoined,
       openAfter = $report.openAfter,
       totalMs = report.totalMs
   StopOutcome(drained: 0, cancelled: 0, discoveryStopped: report.kadStopped)
@@ -230,8 +228,9 @@ proc runStop(
 proc initModule(
     _: type StorageModule, init: ModuleInit, config: StorageConfiguration
 ): Future[Result[StorageModule, InvocationFailure]] {.async: (raises: []).} =
-  ## §3.3 and §3.4: the configuration, the log sink, then the listening phase. `_init`
-  ## returns once the node listens; the network phase runs on.
+  ## §3.3 and §3.4: the configuration, the log sink, then the inner node's start.
+  ## `_init` returns once storage's `start` has: with a stalled bootstrap node, after
+  ## one AutoNAT dial timeout, about 60 s (README).
   type R = Result[StorageModule, InvocationFailure]
   if init.stateDir.isNone:
     return R.err(failure(ecModule, "storage_module needs a state directory"))
@@ -245,7 +244,7 @@ proc initModule(
   let m = StorageModule(
     services: init.services,
     settings: settings,
-    node: InnerNode.new(settings.conf),
+    node: InnerNode.new(settings.conf, settings.natDefault),
     state: NodeState.stopped,
   )
   let started = await m.startNode()
@@ -259,10 +258,10 @@ proc initModule(
   R.ok(m)
 
 proc destroyModule(m: StorageModule) {.async: (raises: []).} =
-  ## §3.8 without a preparation: cancel the transfers (none before N-4.4), the network
-  ## phase and the poll; Kademlia's stop, `StorageServer.stop` and `close`; then the
-  ## wait for Kademlia until 5 s after destroy began. After a `storage.stop` it only
-  ## waits out what that stop left, up to the same point.
+  ## §3.8 without a preparation: cancel the transfers (none before N-4.4) and the poll;
+  ## Kademlia's stop, `StorageServer.stop` and `close`; then the wait for Kademlia until
+  ## 5 s after destroy began. After a `storage.stop` it only waits out what that stop
+  ## left, up to the same point.
   let began = Moment.now()
   m.destroying = true
   if not m.stopping.isNil and not m.stopping.finished:
@@ -271,7 +270,6 @@ proc destroyModule(m: StorageModule) {.async: (raises: []).} =
   info "storage_module destroyed",
     hadServer = report.hadServer,
     kadStopped = report.kadStopped,
-    networkJoined = report.networkJoined,
     stopMs = report.stopMs,
     closeMs = report.closeMs,
     totalMs = int64((Moment.now() - began).milliseconds),
@@ -283,7 +281,7 @@ proc start(
     m: StorageModule, request: StorageStartRequest, inv: Invocation
 ): Future[Result[StorageStartResponse, InvocationFailure]] {.async: (raises: []).} =
   ## Undoes `storage.stop` (§3.8): at once on a running node; after a stop a new
-  ## node from the instance's configuration, answering once it listens.
+  ## node from the instance's configuration, answering once storage's `start` has.
   type R = StorageStartResponse
   if m.state == NodeState.stopping and not m.stopping.isNil:
     discard await m.stopping
