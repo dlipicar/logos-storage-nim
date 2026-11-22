@@ -19,6 +19,7 @@ from pkg/storage/conf import storageVersion, storageRevision
 
 import ../src/storage_module
 import ./helpers/kitcalls
+import ./helpers/locators
 
 suite "library_version's texts":
   test "a build without git history answers within the contract":
@@ -125,7 +126,8 @@ suite "storage_module through its C symbols":
     )
     check levelSet.kind == StorageSetLogLevelResponseKind.Map
 
-    # A data method before N-4.4, and a read before N-4.3.
+    # A data method before N-4.4, and a locator that is no CID (STORAGE-FETCH §3:
+    # the locator is checked before availability).
     let ex = callOk[StorageExistsResponse](
       ctx, "exists", request(StorageExistsRequest(cid: "zDvZRwzm"))
     )
@@ -136,7 +138,7 @@ suite "storage_module through its C symbols":
     )
     check st.kind == LcnNSStorageFetchStatObjectResponseKind.Map_failure
     check st.arm_Map_failure.failure.code.kind ==
-      LcnNSStorageFetchFailureCodeChoiceKind.Unavailable
+      LcnNSStorageFetchFailureCodeChoiceKind.Invalid_locator
 
     # storage.stop: the preparation method.
     let stopBegan = getMonoTime()
@@ -156,7 +158,9 @@ suite "storage_module through its C symbols":
     check notStarted.kind == StoragePeerIdResponseKind.Map_failure
     check notStarted.failureOf == StorageFailureCodeKind.Not_started
     let st2 = callOk[LcnNSStorageFetchStatObjectResponse](
-      ctx, "stat_object", request(LcnNSStorageFetchStatObjectRequest(`object`: @[1'u8]))
+      ctx,
+      "stat_object",
+      request(LcnNSStorageFetchStatObjectRequest(`object`: absentLocator())),
     )
     check st2.arm_Map_failure.failure.code.kind ==
       LcnNSStorageFetchFailureCodeChoiceKind.Not_ready

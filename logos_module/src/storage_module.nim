@@ -4,9 +4,9 @@
 ##
 ## N-4.2's part: the configuration, the inner node's start and readiness,
 ## `storage.start` / `stop` / `status`, the info methods, `fetch_readiness`, and
-## `destroyModule` in §3.8's order. The data methods answer `failed`, "not built",
-## until N-4.4. `stat_object` and `read_object` answer `not-ready` while the node is
-## not ready, and `unavailable`, "not built", until N-4.3 serves them.
+## `destroyModule` in §3.8's order. N-4.3's: `lcn.storage_fetch`'s reads, served by
+## `module/fetchserve` (G428), whose bytes go back in each call's own Response. The
+## data methods answer `failed`, "not built", until N-4.4.
 
 {.push raises: [], gcsafe.}
 
@@ -31,6 +31,7 @@ import pkg/storage/stores/repostore
 
 import ../generated/storage_module_kit
 import ./module/config
+import ./module/fetchserve
 import ./module/innernode
 import ./module/readiness
 
@@ -57,6 +58,7 @@ type
     settings: ModuleSettings
     node: InnerNode
     poll: ReadinessPoll
+    fetch: FetchServer ## `lcn.storage_fetch`'s reads; one per running inner node
     state: NodeState
     stopping: Future[StopOutcome].Raising([]) ## the `storage.stop` that runs, if any
     destroying: bool
@@ -171,9 +173,11 @@ proc rules(m: StorageModule): ReadinessRules =
   )
 
 proc beginReadiness(m: StorageModule) =
-  ## After the start: a new readiness poll.
+  ## After the start: a new readiness poll, and a new read server over the new node.
   m.poll = ReadinessPoll.new(m.node, m.rules, m.onReadiness)
   m.poll.start()
+  m.fetch =
+    FetchServer.new(m.node.server.node, m.node.server.repoStore, m.settings.fetch)
   m.state = NodeState.running
 
 proc startNode(
@@ -199,10 +203,15 @@ proc startNode(
 proc stopNode(
     m: StorageModule, budget: Duration
 ): Future[StopReport] {.async: (raises: []).} =
-  ## §3.8's order once the transfers are gone: the readiness poll, then the inner
-  ## node's stop (Kademlia's stop, `StorageServer.stop` and `close`,
+  ## §3.8's order once the transfers are gone: the waiting reads (they answer
+  ## `unavailable` at once, and the module's own downloads end), the readiness poll,
+  ## then the inner node's stop (Kademlia's stop, `StorageServer.stop` and `close`,
   ## then the wait for Kademlia until `budget` from now).
   let began = Moment.now()
+  if not m.fetch.isNil:
+    let server = m.fetch
+    m.fetch = nil
+    await server.close()
   if not m.poll.isNil:
     await m.poll.stop()
   let left = budget - (Moment.now() - began)
@@ -213,7 +222,9 @@ proc stopNode(
 proc runStop(
     m: StorageModule, drainMs: uint32
 ): Future[StopOutcome] {.async: (raises: []).} =
-  # 1-3: no transfers exist before N-4.4, so none to drain or cancel.
+  # 1-3: no file transfers exist before N-4.4, so none to drain or cancel. A waiting
+  # `lcn.storage_fetch` read is no transfer: `stopNode` ends it at once, and it answers
+  # `unavailable`, which its consumer retries.
   discard drainMs
   let report = await m.stopNode(StopBudget)
   if report.openAfter.len > 0 or not report.kadStopped:
@@ -258,7 +269,8 @@ proc initModule(
   R.ok(m)
 
 proc destroyModule(m: StorageModule) {.async: (raises: []).} =
-  ## §3.8 without a preparation: cancel the transfers (none before N-4.4) and the poll;
+  ## §3.8 without a preparation: end the waiting reads and the module's own downloads
+  ## (file transfers come with N-4.4) and the poll;
   ## Kademlia's stop, `StorageServer.stop` and `close`; then the wait for Kademlia until
   ## 5 s after destroy began. After a `storage.stop` it only waits out what that stop
   ## left, up to the same point.
@@ -604,53 +616,115 @@ proc space(
     )
   )
 
-# lcn.storage_fetch (N-4.3 serves the reads) ------------------------------------------
+# lcn.storage_fetch (G428) -------------------------------------------------------------
 
 proc fetch_readiness(
     m: StorageModule, request: LcnNSStorageFetchFetchReadinessRequest
 ): Result[LcnNSStorageFetchFetchReadinessResponse, InvocationFailure] =
   ok(LcnNSStorageFetchFetchReadinessResponse(readiness: fetchReadiness(m.readinessNow)))
 
-func fetchFailure(
-    code: LcnNSStorageFetchFailureCodeChoiceKind, detail: string
-): LcnNSStorageFetchFailure =
+func fetchCode(code: FetchCode): LcnNSStorageFetchFailureCodeChoiceKind =
+  case code
+  of FetchCode.invalidLength:
+    LcnNSStorageFetchFailureCodeChoiceKind.Invalid_length
+  of FetchCode.invalidLocator:
+    LcnNSStorageFetchFailureCodeChoiceKind.Invalid_locator
+  of FetchCode.notReady:
+    LcnNSStorageFetchFailureCodeChoiceKind.Not_ready
+  of FetchCode.unavailable:
+    LcnNSStorageFetchFailureCodeChoiceKind.Unavailable
+  of FetchCode.outOfRange:
+    LcnNSStorageFetchFailureCodeChoiceKind.Out_of_range
+
+proc fetchFailure(m: StorageModule, e: FetchError): LcnNSStorageFetchFailure =
+  ## [SPEC STORAGE-FETCH §3] A response arm, never `NOT_READY`; `detail` is the
+  ## module's own text. A `not-ready` answer while the node runs notes the read, which
+  ## starts a probe while offline (G427).
+  if e.code == FetchCode.notReady and not m.poll.isNil and m.state == NodeState.running:
+    m.poll.noteRead()
   LcnNSStorageFetchFailure(
-    code: LcnNSStorageFetchFailureCodeChoice(kind: code), detail: Opt.some(detail)
+    code: LcnNSStorageFetchFailureCodeChoice(kind: fetchCode(e.code)),
+    detail: Opt.some(clip(e.detail)),
   )
 
-proc fetchRefusal(m: StorageModule): LcnNSStorageFetchFailure =
-  ## `not-ready` while not ready, and a read while offline starts a probe (G427);
-  ## otherwise `unavailable` until N-4.3.
-  let r = m.readinessNow
-  if r != Readiness.ready:
-    if not m.poll.isNil and m.state == NodeState.running:
-      m.poll.noteRead()
-    return fetchFailure(
-      LcnNSStorageFetchFailureCodeChoiceKind.Not_ready, "storage_module is " & $r
+proc fetchServer(m: StorageModule): Result[FetchServer, FetchError] =
+  ## Check 3's first part: `not-ready` unless the inner node runs (§3.5).
+  if m.state != NodeState.running or m.fetch.isNil:
+    return err(
+      FetchError(
+        code: FetchCode.notReady, detail: "storage_module is " & $m.readinessNow
+      )
     )
-  fetchFailure(
-    LcnNSStorageFetchFailureCodeChoiceKind.Unavailable, "not built yet (N-4.3)"
-  )
+  ok(m.fetch)
 
-proc stat_object(
-    m: StorageModule, request: LcnNSStorageFetchStatObjectRequest
+proc statRefusal(
+    m: StorageModule, e: FetchError
 ): Result[LcnNSStorageFetchStatObjectResponse, InvocationFailure] =
   ok(
     LcnNSStorageFetchStatObjectResponse(
       kind: LcnNSStorageFetchStatObjectResponseKind.Map_failure,
       arm_Map_failure:
-        LcnNSStorageFetchStatObjectResponseARMapFailureMap(failure: m.fetchRefusal),
+        LcnNSStorageFetchStatObjectResponseARMapFailureMap(failure: m.fetchFailure(e)),
     )
   )
 
-proc read_object(
-    m: StorageModule, request: LcnNSStorageFetchReadObjectRequest
+proc readRefusal(
+    m: StorageModule, e: FetchError
 ): Result[LcnNSStorageFetchReadObjectResponse, InvocationFailure] =
   ok(
     LcnNSStorageFetchReadObjectResponse(
       kind: LcnNSStorageFetchReadObjectResponseKind.Map_failure,
       arm_Map_failure:
-        LcnNSStorageFetchReadObjectResponseARMapFailureMap(failure: m.fetchRefusal),
+        LcnNSStorageFetchReadObjectResponseARMapFailureMap(failure: m.fetchFailure(e)),
+    )
+  )
+
+proc stat_object(
+    m: StorageModule, request: LcnNSStorageFetchStatObjectRequest, inv: Invocation
+): Future[Result[LcnNSStorageFetchStatObjectResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  ## [SPEC STORAGE-FETCH §3] The locator, then availability; the size from the
+  ## manifest alone, with no download started (§3.5).
+  let cid = parseLocator(request.`object`).valueOr:
+    return m.statRefusal(error)
+  let server = m.fetchServer().valueOr:
+    return m.statRefusal(error)
+  let size = (await server.stat(cid, m.readinessNow == Readiness.ready)).valueOr:
+    return m.statRefusal(error)
+  ok(
+    LcnNSStorageFetchStatObjectResponse(
+      kind: LcnNSStorageFetchStatObjectResponseKind.Map_size,
+      arm_Map_size: LcnNSStorageFetchStatObjectResponseARMapSizeMap(size: size),
+    )
+  )
+
+proc read_object(
+    m: StorageModule, request: LcnNSStorageFetchReadObjectRequest, inv: Invocation
+): Future[Result[LcnNSStorageFetchReadObjectResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  ## [SPEC STORAGE-FETCH §3] The length, the locator, availability, then the range.
+  ## The bytes go back in this Response, to the caller's route only (§3.5). A cancelled
+  ## call ends its own wait, and the module's own download with it when it was the
+  ## only read waiting (A1).
+  let began = Moment.now()
+  checkLength(request.length).isOkOr:
+    return m.readRefusal(error)
+  let cid = parseLocator(request.`object`).valueOr:
+    return m.readRefusal(error)
+  let server = m.fetchServer().valueOr:
+    return m.readRefusal(error)
+  var data = (
+    await server.read(
+      cid, request.offset, request.length, m.readinessNow == Readiness.ready, began
+    )
+  ).valueOr:
+    return m.readRefusal(error)
+  ok(
+    LcnNSStorageFetchReadObjectResponse(
+      kind: LcnNSStorageFetchReadObjectResponseKind.Map_data,
+      arm_Map_data: LcnNSStorageFetchReadObjectResponseARMapDataMap(data: move data),
     )
   )
 
