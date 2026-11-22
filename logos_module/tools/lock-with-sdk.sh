@@ -10,7 +10,7 @@
 # solve keeps every other pin and takes chronos from storage.nimble's own commit pin (v12f). So:
 #   1. storage.nimble: the SDK's requirement added, its only change;
 #   2. nimble.lock: chronos's entry removed, as a JSON structure, never as text;
-#   3. `nimble lock`, which writes the lock.
+#   3. `nimble lock --offline`, which writes the lock from what is installed.
 # Then lockgate.py, against the lock as it was before step 2, so chronos is checked like every
 # other pin: every pin unchanged, exactly the SDK's entry added. And storage.nimble must be as it
 # was, plus the requirement.
@@ -19,8 +19,10 @@
 # in step 3. Nimble writes the output, and the lock to commit is the file Nimble wrote, with no edit
 # after it.
 #
-# It refuses to start unless the pinned chronos is installed in nimbledeps/pkgs2. The lift writes
-# locks offline, and without that install step 3 would fetch chronos. On any failure it puts
+# The lift writes locks offline. So it refuses to start unless the pinned chronos is installed in
+# nimbledeps/pkgs2, step 3 runs Nimble with --offline, and a lock that needed any other install
+# Nimble lacked, the SDK's included, fails, whether it is refused offline or Nimble installed it
+# anyway. On any failure it puts
 # storage.nimble, nimble.lock, nimbledeps/nimbledata2.json and nimbledeps' pkgs2 and bin listings
 # back as they were. Nimble's caches under HOME are left as caches.
 #
@@ -68,7 +70,7 @@ if c.get("vcsRevision") != sys.argv[1]:
 print(c["checksums"]["sha1"])' "$rev") || die "chronos: the lock and storage.nimble disagree"
 installs=$(cd nimbledeps/pkgs2 && ls -d chronos-*-"$sha" 2> /dev/null || true)
 [ -n "$installs" ] && [ "$(printf '%s\n' "$installs" | wc -l | tr -d ' ')" = 1 ] ||
-  die "the pinned chronos (checksum $sha) is not installed in nimbledeps/pkgs2; step 3 would fetch it"
+  die "the pinned chronos (checksum $sha) is not installed in nimbledeps/pkgs2; the lock is written offline, from what is installed"
 echo "chronos: $rev, checksum $sha, installed as $installs"
 
 tmp=$(mktemp -d)
@@ -114,8 +116,15 @@ with open("nimble.lock", "w") as f:
     json.dump(lock, f, indent=2)
     f.write("\n")'
 
-echo "== 3. nimble lock"
-nimble --useSystemNim -y lock
+echo "== 3. nimble lock, offline"
+# The lift writes locks offline, from what is installed: --offline keeps Nimble off the network,
+# and a lock that needs an install nimbledeps/pkgs2 lacks fails instead of fetching it.
+nimble --useSystemNim -y --offline lock
+added=$(ls nimbledeps/pkgs2 | sort | comm -13 "$tmp/pkgs2.before" - | tr '\n' ' ')
+[ -z "$added" ] || {
+  echo "lock-with-sdk: Nimble installed what nimbledeps/pkgs2 lacked: $added" >&2
+  exit 1
+}
 
 echo "== the gate"
 python3 "$here/lockgate.py" "$tmp/nimble.lock" nimble.lock "$sdk"
@@ -133,7 +142,5 @@ if git diff --summary -- storage.nimble nimble.lock | grep -q 'mode change'; the
   echo "lock-with-sdk: a file mode changed" >&2
   exit 1
 fi
-added=$(ls nimbledeps/pkgs2 | sort | comm -13 "$tmp/pkgs2.before" - | tr '\n' ' ')
-echo "installs added to nimbledeps/pkgs2: ${added:-none}"
 ok=1
 echo "lock-with-sdk: done; storage.nimble and nimble.lock are written, nothing is committed"
