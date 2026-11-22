@@ -7,11 +7,15 @@
 
 {.push raises: [], gcsafe.}
 
-import std/[os, tables]
+import std/[algorithm, os, sequtils, sets, tables]
 
 import pkg/chronos
 import pkg/questionable/results
+import pkg/libp2p/peerid
+import pkg/libp2p/routing_record
+from pkg/libp2p/switch import connectedPeers
 from pkg/libp2p/protocols/kademlia import stop
+from pkg/libp2p/protocols/kademlia/find import lookupCheck
 # `StorageServer.new` is generic (`T: type`), so it is instantiated here, and its
 # `ManifestProtocol.new` assigns `self.codec`: libp2p's `codec=` must be in scope.
 import pkg/libp2p/protocols/protocol
@@ -120,11 +124,75 @@ func stillStopping*(n: InnerNode): bool =
   not n.kadStop.isNil and not n.kadStop.finished
 
 proc peerCount*(n: InnerNode): int =
-  ## The routing table's peers: readiness's input (§3.4). Zero without a node.
+  ## The routing table's peers. Zero without a node. Not readiness's input (G427): the
+  ## table holds the bootstrap nodes from construction, unprobed, and a peer leaves it
+  ## only an hour after its last useful reply.
   if n.server.isNil:
     0
   else:
     n.server.node.discovery.kad.rtable.peerCount()
+
+proc connectedPeers*(n: InnerNode): seq[PeerId] =
+  ## Peers with an open connection, in either direction: readiness's first kind of
+  ## evidence (§3.4, G427). Empty without a node.
+  if not n.server.isNil:
+    result = n.server.node.switch.connectedPeers()
+
+proc probeTargets*(n: InnerNode, count: int): seq[PeerRecord] =
+  ## Up to `count` peers for readiness's probe (G427): the routing table's, most
+  ## recently seen first, then any bootstrap node not among them.
+  ##
+  ## [IMPL] A bootstrap node's addresses come from its SPR when the address book has
+  ## none. Identify replaces a peer's addresses with the ones it announces, filtered by
+  ## this node's address policy, and drops the entry when none passes: at `none` or
+  ## `upnp`, storage's policy is `dialableMixAddressPolicy`, so a seed on a private or
+  ## loopback address keeps no address once it has been identified.
+  if n.server.isNil or count <= 0:
+    return
+  var
+    boot: Table[PeerId, PeerRecord]
+    taken: HashSet[PeerId]
+  for spr in n.conf.bootstrapNodes:
+    boot[spr.data.peerId] = spr.data
+  var peers = n.server.node.discovery.routingTable().peers
+  peers.sort(
+    proc(a, b: RoutingPeer): int =
+      if a.lastSeen > b.lastSeen:
+        -1
+      elif a.lastSeen < b.lastSeen:
+        1
+      else:
+        0
+  )
+  for peer in peers:
+    if result.len == count:
+      return
+    let record =
+      if peer.record.addresses.len > 0:
+        peer.record
+      else:
+        boot.getOrDefault(peer.record.peerId, peer.record)
+    if record.addresses.len > 0:
+      result.add record
+      taken.incl record.peerId
+  for spr in n.conf.bootstrapNodes:
+    if result.len == count:
+      return
+    if spr.data.peerId notin taken and spr.data.addresses.len > 0:
+      result.add spr.data
+      taken.incl spr.data.peerId
+
+proc probe*(
+    n: InnerNode, peer: PeerRecord
+): Future[bool] {.async: (raises: [CancelledError]).} =
+  ## Kademlia's own liveness probe (G427): a FIND_NODE for the peer's own key, bounded
+  ## by Kademlia's RPC timeout (5 s). True when the peer answers; a reply leaves a
+  ## connection behind.
+  if n.server.isNil:
+    return false
+  await n.server.node.discovery.kad.lookupCheck(
+    peer.peerId, peer.addresses.mapIt(it.address)
+  )
 
 proc checkStateDir*(stateDir: string): ?!void =
   ## §3.4, the listening phase's first step: the state directory exists, has mode
