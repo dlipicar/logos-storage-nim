@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""The gate of lock-with-sdk.sh [DECISIONS I128; tier5-plans/fable-checks/stepN-4-lock.md §3].
+"""The gate of lock-with-sdk.sh [DECISIONS I128; tier5-plans/fable-checks/stepN-4-lock.md §3, §6a].
 
 Usage: lockgate.py <lock before> <lock after> <expected package>
 
 Passes only when every package of the lock before keeps its pin (version, vcsRevision, url,
 downloadMethod, checksums), its dependency list and its keys, and exactly the expected package was
-added. The count of pins comes from the lock before, never from a constant.
+added. The count of pins comes from the lock before, never from a constant. The lock before is
+the committed one, before lock-with-sdk.sh takes chronos's entry out of Nimble's input, so
+chronos is checked like every other pin.
 
 The `nim` entry is reported, not judged: every lock under --useSystemNim drops it, and whether the
 lift accepts that is the lift's decision (Fable §3)."""

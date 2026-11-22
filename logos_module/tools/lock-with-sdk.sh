@@ -1,23 +1,32 @@
 #!/bin/sh
-# Storage's nimble.lock with the SDK added, by Fable's procedure (e) [DECISIONS I128;
-# tier5-plans/fable-checks/stepN-4-lock.md §3]. For the lift and every later relock that adds a
+# Storage's nimble.lock with the SDK added, by Fable's short form [DECISIONS I128;
+# tier5-plans/fable-checks/stepN-4-lock.md §6a]. For the lift and every later relock that adds a
 # package; until the lift, storage's lock stays upstream's and nothing commits what this writes.
 #
-# Why: plain `nimble lock` cannot add a package to storage's lock. A new requirement makes Nimble
-# solve the whole graph, and the solve refuses storage's commit pin of chronos against metrics'
-# range (N-4's P4 diagnosis, v12). These four steps give the lock with every pin unchanged:
-#   1. storage.nimble: the SDK's requirement added, and chronos's commit pin written as the range
-#      of the pinned install's declared version (>= X.Y.Z & < X.(Y+1).0);
-#   2. `nimble lock --resolver:minver`, which takes the installed chronos at the pinned commit;
-#   3. chronos's line put back as it was;
-#   4. `nimble lock`, which keeps the pins, with chronos's commit label back.
-# Then lockgate.py: every pin of the lock before unchanged, exactly the SDK's entry added; and
-# storage.nimble as it was plus the requirement.
+# Why: plain `nimble lock` cannot add a package to storage's lock. With a new requirement, Nimble
+# solves the whole graph from the lock, and the lock's chronos entry, whose version holds storage's
+# commit pin and no declared version, meets no range: the solve refuses it against metrics'
+# `chronos >= 4.0.3` (N-4's P4 diagnosis, v12; upstream draft #201). Without that one entry, the
+# solve keeps every other pin and takes chronos from storage.nimble's own commit pin (v12f). So:
+#   1. storage.nimble: the SDK's requirement added, its only change;
+#   2. nimble.lock: chronos's entry removed, as a JSON structure, never as text;
+#   3. `nimble lock`, which writes the lock.
+# Then lockgate.py, against the lock as it was before step 2, so chronos is checked like every
+# other pin: every pin unchanged, exactly the SDK's entry added. And storage.nimble must be as it
+# was, plus the requirement.
 #
-# It refuses to start unless the pinned chronos is installed in nimbledeps/pkgs2: without it,
-# step 2 moves chronos to a release without closeThreadDispatcher (v8h). On any failure it puts
+# No tool edits a lock (the extraction plan's rule): this one edits an input, the lock Nimble reads
+# in step 3. Nimble writes the output, and the lock to commit is the file Nimble wrote, with no edit
+# after it.
+#
+# It refuses to start unless the pinned chronos is installed in nimbledeps/pkgs2. The lift writes
+# locks offline, and without that install step 3 would fetch chronos. On any failure it puts
 # storage.nimble, nimble.lock, nimbledeps/nimbledata2.json and nimbledeps' pkgs2 and bin listings
 # back as they were. Nimble's caches under HOME are left as caches.
+#
+# The four-step form (the pin written as a range, `--resolver:minver`, the pin put back, `nimble
+# lock`) also works. It stays in the diagnosis, not here: it depended on which chronos was installed
+# (v8h).
 #
 # Usage: lock-with-sdk.sh <storage tree> [requirement]
 #   requirement: default "logos_sdk >= 0.1.0 & < 0.2.0"; at the lift, the SDK's address and range.
@@ -49,8 +58,8 @@ if grep -q "^requires \"$sdk" storage.nimble; then die "storage.nimble already r
 # The pinned chronos: storage.nimble's commit pin, the lock's checksum for it, and its install.
 pins=$(grep -cE '^requires "chronos#[0-9a-f]{40}"$' storage.nimble || true)
 [ "$pins" = 1 ] || die "storage.nimble has $pins chronos commit pins, not one"
-pinline=$(grep -E '^requires "chronos#[0-9a-f]{40}"$' storage.nimble)
-rev=$(printf '%s' "$pinline" | sed -E 's/^requires "chronos#([0-9a-f]{40})"$/\1/')
+rev=$(grep -E '^requires "chronos#[0-9a-f]{40}"$' storage.nimble |
+  sed -E 's/^requires "chronos#([0-9a-f]{40})"$/\1/')
 sha=$(python3 -c '
 import json, sys
 c = json.load(open("nimble.lock"))["packages"]["chronos"]
@@ -59,14 +68,8 @@ if c.get("vcsRevision") != sys.argv[1]:
 print(c["checksums"]["sha1"])' "$rev") || die "chronos: the lock and storage.nimble disagree"
 installs=$(cd nimbledeps/pkgs2 && ls -d chronos-*-"$sha" 2> /dev/null || true)
 [ -n "$installs" ] && [ "$(printf '%s\n' "$installs" | wc -l | tr -d ' ')" = 1 ] ||
-  die "the pinned chronos (checksum $sha) is not installed in nimbledeps/pkgs2; without it step 2 moves chronos (v8h)"
-version=${installs#chronos-}
-version=${version%-"$sha"}
-major=${version%%.*}
-rest=${version#*.}
-minor=${rest%%.*}
-range=">= $version & < $major.$((minor + 1)).0"
-echo "chronos: $rev, checksum $sha, installed as $installs; step 2's range: $range"
+  die "the pinned chronos (checksum $sha) is not installed in nimbledeps/pkgs2; step 3 would fetch it"
+echo "chronos: $rev, checksum $sha, installed as $installs"
 
 tmp=$(mktemp -d)
 cp storage.nimble nimble.lock "$tmp/"
@@ -96,34 +99,22 @@ finish() {
 trap finish EXIT
 trap 'exit 1' INT TERM HUP
 
-replace_line() { # old new: storage.nimble with the one line `old` replaced by `new`
-  awk -v old="$1" -v new="$2" '$0 == old { print new; n++; next } { print } END { if (n != 1) exit 1 }' \
-    storage.nimble > "$tmp/storage.nimble.next"
-  cat "$tmp/storage.nimble.next" > storage.nimble
-}
-chronos_at_pin() { # the lock still pins chronos at the commit and checksum
-  python3 -c '
-import json, sys
-c = json.load(open("nimble.lock"))["packages"]["chronos"]
-sys.exit(0 if c.get("vcsRevision") == sys.argv[1] and c["checksums"]["sha1"] == sys.argv[2] else 1)' "$rev" "$sha"
-}
-
-echo "== 1. the requirement, and chronos as $range"
-rangeline="requires \"chronos $range\""
-replace_line "$pinline" "$rangeline"
+echo "== 1. the requirement"
 printf '\n# storage_module: the SDK (logos_module/tools/lock-with-sdk.sh).\nrequires "%s"\n' "$req" >> storage.nimble
 
-echo "== 2. nimble lock --resolver:minver"
-nimble --useSystemNim -y --resolver:minver lock
-chronos_at_pin || {
-  echo "lock-with-sdk: step 2 moved chronos off $rev" >&2
-  exit 1
-}
+echo "== 2. chronos's entry out of the lock Nimble reads"
+# As a structure: the JSON parsed, one key deleted, written back into the same file (its inode and
+# mode kept). Nimble rewrites the whole file in step 3.
+python3 -c '
+import json, sys
+with open("nimble.lock") as f:
+    lock = json.load(f)
+del lock["packages"]["chronos"]
+with open("nimble.lock", "w") as f:
+    json.dump(lock, f, indent=2)
+    f.write("\n")'
 
-echo "== 3. chronos's commit pin back"
-replace_line "$rangeline" "$pinline"
-
-echo "== 4. nimble lock"
+echo "== 3. nimble lock"
 nimble --useSystemNim -y lock
 
 echo "== the gate"
