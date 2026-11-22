@@ -16,6 +16,8 @@ import ../../storage/discovery
 import ../../storage/node
 import ../../storage/rng as storage_rng
 import ../../storage/storage
+from ../../storage/stores/maintenance import BlockMaintainer
+from ../../storage/utils/timer import Timer
 import ../../storage/utils/addrutils
 import ../../storage/utils/spr
 
@@ -171,3 +173,36 @@ suite "StorageServer - the two halves of start":
     await server.stop()
     await server.close()
     await peer.stop()
+
+  test "a failed startListening stops what it started, so close leaves nothing running":
+    # The listen port is taken, so `switch.start` fails after the repo store and
+    # maintenance's timer have started. Before the fix, `stop` refused the node
+    # (not listening), the timer stayed armed after `close`, and its next block
+    # check read the closed store: SIGSEGV within `--block-mi`.
+    privateAccess(StorageServer)
+    privateAccess(BlockMaintainer)
+    privateAccess(Timer)
+    let held = createStreamServer(initTAddress("127.0.0.1:0"))
+    let server = StorageServer.new(
+      StorageConf.load(
+        cmdLine = @[
+          "--data-dir=" & dataDir,
+          "--listen-ip=127.0.0.1",
+          "--listen-port=" & $held.localAddress.port,
+          "--nat=extip:7.7.7.2",
+          "--block-mi=1",
+        ],
+        quitOnFailure = false,
+      ),
+      PrivateKey.example,
+    )
+
+    expect CatchableError:
+      await server.startListening()
+
+    check server.maintenance.timer.loopFuture.isNil
+    await server.close()
+    # A maintenance interval and a half: the timer would have fired by now.
+    await sleepAsync(1500.milliseconds)
+    check server.maintenance.timer.loopFuture.isNil
+    await held.closeWait()

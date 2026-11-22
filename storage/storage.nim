@@ -151,17 +151,9 @@ proc startMixTransport*(
     raise newException(StorageError, "Failed to start MixTransport: " & error)
   s.mixTransport = mixTransport
 
-proc startListening*(self: StorageServer) {.async.} =
-  ## The first half of `start`: the repo store, maintenance, the switch, mix
-  ## and the storage node. Once it returns, the switch listens. It waits on no
-  ## dial: the AutoNAT server dials, which can wait on a dead peer, are
-  ## `startNetwork`'s. Kademlia's bootstrap, which `switch.start` launches in
-  ## the background, may still dial the bootstrap nodes. `stop` may follow
-  ## either half.
-  if self.isListening:
-    warn "Storage server already listening, skipping"
-    return
+proc stop*(s: StorageServer) {.async.}
 
+proc listen(self: StorageServer) {.async.} =
   trace "Starting Storage node", config = $self.config
   await self.repoStore.start()
 
@@ -248,6 +240,33 @@ proc startListening*(self: StorageServer) {.async.} =
       peerInfo.announcedAddrs.add(mixAddress.get)
       # Refresh peerInfo to reflect the newly announced mix address.
       await peerInfo.update()
+
+proc startListening*(self: StorageServer) {.async.} =
+  ## The first half of `start`: the repo store, maintenance, the switch, mix
+  ## and the storage node. Once it returns, the switch listens. It waits on no
+  ## dial: the AutoNAT server dials, which can wait on a dead peer, are
+  ## `startNetwork`'s. Kademlia's bootstrap, which `switch.start` launches in
+  ## the background, may still dial the bootstrap nodes. `stop` may follow
+  ## either half.
+  ##
+  ## If a step fails, what the earlier steps started is stopped before the
+  ## error is raised, so `close` can follow as after any `stop`.
+  if self.isListening:
+    warn "Storage server already listening, skipping"
+    return
+
+  try:
+    await self.listen()
+  except CatchableError as exc:
+    # `stop` refuses a node that is not listening, and the steps already run
+    # would stay running: maintenance's timer would then check blocks in a
+    # closed store. Each part's stop tolerates a part that never started.
+    self.isListening = true
+    try:
+      await noCancel self.stop()
+    except CatchableError as stopExc:
+      warn "Failed to stop a node that failed to listen", error = stopExc.msg
+    raise exc
 
   self.isListening = true
 
