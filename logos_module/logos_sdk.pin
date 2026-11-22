@@ -1,0 +1,14 @@
+# The logos_sdk that storage_module is built against [DECISIONS I128; Fable's (g),
+# tier5-plans/fable-checks/stepN-4-lock.md §2].
+#
+# Until the extraction, storage's nimble.lock and storage.nimble stay upstream's, byte
+# for byte, and do not name the SDK: the module builds in path mode against an SDK
+# installed by hand (plan §2.3's fallback), and nimble.paths, which names it, is not
+# committed. This file says which install that is. tests/test_installs_match_lock checks
+# that the logos_sdk directory nimble.paths names ends in install_sha1, that the test was
+# compiled against it, and that the lcn-gen link resolves into it.
+#
+# It moves when the SDK does. At the lift it goes, and the lock takes its place.
+core_commit = c6f9ed4661ff7a9f8e03b7a498a16893c1b66a93
+version = 0.1.0
+install_sha1 = 8dc3a0c541f2803e21ca681b0c3f2af5dd77755c
