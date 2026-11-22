@@ -16,6 +16,9 @@ import ../../storage/discovery
 import ../../storage/node
 import ../../storage/rng as storage_rng
 import ../../storage/storage
+from ../../storage/stores/maintenance import BlockMaintainer, start
+from ../../storage/stores/repostore import start
+import ../../storage/utils/timer as storage_timer
 import ../../storage/utils/addrutils
 import ../../storage/utils/spr
 
@@ -101,6 +104,27 @@ proc loadConf(dataDir: string, args: seq[string]): Future[StorageConf] {.async.}
     quitOnFailure = false,
   )
 
+type CountingTimer = ref object of Timer
+  ## Storage's Timer, counting the callback's runs.
+  fires: int
+
+proc new(T: type CountingTimer): CountingTimer =
+  privateAccess(Timer)
+  CountingTimer(name: "maintenance")
+
+method start(
+    timer: CountingTimer, callback: storage_timer.TimerCallback, interval: Duration
+) {.gcsafe.} =
+  proc counted(): Future[void] {.async: (raises: [CancelledError]).} =
+    inc timer.fires
+    await callback()
+
+  procCall Timer(timer).start(counted, interval)
+
+proc isStopped(timer: CountingTimer): bool =
+  privateAccess(Timer)
+  timer.loopFuture.isNil
+
 suite "StorageServer - the two halves of start":
   let dataDir = getTempDir() / "StorageServerTest"
 
@@ -171,3 +195,64 @@ suite "StorageServer - the two halves of start":
     await server.stop()
     await server.close()
     await peer.stop()
+
+  test "a failed startListening stops what it started, so close leaves nothing running":
+    # The listen port is taken, so `switch.start` fails after the repo store and
+    # maintenance's timer have started. Before the fix, `stop` refused the node
+    # (not listening), the timer stayed armed after `close`, and its next block
+    # check read the closed store: SIGSEGV within `--block-mi`.
+    privateAccess(StorageServer)
+    privateAccess(BlockMaintainer)
+    privateAccess(Timer)
+    let held = createStreamServer(initTAddress("127.0.0.1:0"))
+    let server = StorageServer.new(
+      StorageConf.load(
+        cmdLine = @[
+          "--data-dir=" & dataDir,
+          "--listen-ip=127.0.0.1",
+          "--listen-port=" & $held.localAddress.port,
+          "--nat=extip:7.7.7.2",
+          "--block-mi=1",
+        ],
+        quitOnFailure = false,
+      ),
+      PrivateKey.example,
+    )
+
+    expect CatchableError:
+      await server.startListening()
+
+    check server.maintenance.timer.loopFuture.isNil
+    await server.close()
+    # A maintenance interval and a half: the timer would have fired by now.
+    await sleepAsync(1500.milliseconds)
+    check server.maintenance.timer.loopFuture.isNil
+    await held.closeWait()
+
+  test "close stops maintenance's timer on a node that was never stopped":
+    # The repo store and maintenance are started by hand, as a start that failed
+    # after them leaves them, and `close` runs with no `stop`. `close` stops the
+    # timer first, whatever the started state, so no block check runs over the
+    # closed store. The counting timer is storage's own Timer with a counter
+    # around its callback.
+    privateAccess(StorageServer)
+    privateAccess(BlockMaintainer)
+    let counting = CountingTimer.new()
+    let server = StorageServer.new(
+      await loadConf(dataDir, @["--nat=extip:7.7.7.2", "--block-mi=1"]),
+      PrivateKey.example,
+    )
+    server.maintenance.timer = counting
+
+    await server.repoStore.start()
+    server.maintenance.start()
+    # The timer's loop runs its callback once at the start.
+    await sleepAsync(100.milliseconds)
+    check counting.fires == 1
+
+    await server.close()
+    check counting.isStopped
+
+    # A maintenance interval and a half: an armed timer would have fired again.
+    await sleepAsync(1500.milliseconds)
+    check counting.fires == 1
