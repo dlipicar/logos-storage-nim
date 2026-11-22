@@ -99,6 +99,22 @@ asyncchecksuite "NAT reaction - port mapping":
     check autoRelay.isRunning
     check not disc.isServerMode()
 
+  test "handleNatStatus starts autoRelay without libplum when NotReachable at nat none":
+    let mapper = MockMapNatPortMapper(
+      tcpResult: mappingOk(cint(1), 9000),
+      natConfig: nat.NatConfig(hasExtIp: false, nat: NatStrategy.NatNone),
+    )
+
+    autorelayservice.setup(autoRelay, sw)
+    await mapper.handleNatStatus(
+      NotReachable, Opt.none(MultiAddress), disc, sw, autoRelay
+    )
+
+    check mapper.initAttempts == 0 # libplum is never started
+    check mapper.createAttempts.len == 0
+    check autoRelay.isRunning
+    check not disc.isServerMode()
+
   test "handleNatStatus keeps a live mapping and starts relay when NotReachable":
     privateAccess(PortMapping)
     let dialBack = MultiAddress.init("/ip4/1.2.3.4/tcp/8080").expect("valid")
@@ -225,6 +241,17 @@ asyncchecksuite "NAT - mapNatPorts":
 
     check (await mapper.mapNatPorts()).isNone
     check mapper.createAttempts.len == 0 # short-circuits before any mapping
+
+  test "does not map at nat none":
+    # The mapping would succeed: only the strategy stops it.
+    let mapper = MockMapNatPortMapper(
+      tcpResult: mappingOk(cint(1), 9000),
+      natConfig: nat.NatConfig(hasExtIp: false, nat: NatStrategy.NatNone),
+    )
+
+    check (await mapper.mapNatPorts()).isNone
+    check mapper.initAttempts == 0 # libplum is never started
+    check mapper.createAttempts.len == 0
 
   test "reuses the existing mapping when it is still live":
     privateAccess(PortMapping)

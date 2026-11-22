@@ -4,6 +4,7 @@ import ./helpers
 import ./examples
 import ../../storage/conf
 import ../../storage/nat
+import ../../storage/utils/natutils
 
 proc validConfig(): StorageConf =
   StorageConf(
@@ -54,7 +55,24 @@ suite "Conf - validateAutonatConfig":
     var config = validConfig()
     config.bootstrapNodes = @[]
 
-    check config.validateAutonatConfig().isErr
+    let res = config.validateAutonatConfig()
+    check res.isErr
+    check res.error.msg == "--nat=auto requires --bootstrap-node"
+
+  test "rejects nat none without bootstrap node, naming none":
+    var config = validConfig()
+    config.bootstrapNodes = @[]
+    config.nat = nat.NatConfig(hasExtIp: false, nat: NatStrategy.NatNone)
+
+    let res = config.validateAutonatConfig()
+    check res.isErr
+    check res.error.msg == "--nat=none requires --bootstrap-node"
+
+  test "accepts nat none with a bootstrap node":
+    var config = validConfig()
+    config.nat = nat.NatConfig(hasExtIp: false, nat: NatStrategy.NatNone)
+
+    check config.validateAutonatConfig().isOk
 
   test "accepts a node without bootstrap node with extip":
     var config = validConfig()
@@ -153,7 +171,19 @@ suite "Conf - validateAutonatConfig":
 suite "Conf - parseCmdArg":
   test "rejects an invalid NAT config":
     expect ConfigurationError:
-      discard parseCmdArg(NatConfig, "none")
+      discard parseCmdArg(NatConfig, "upnp")
+
+  test "parses nat none":
+    let config = parseCmdArg(NatConfig, "none")
+
+    check not config.hasExtIp
+    check config.nat == NatStrategy.NatNone
+
+  test "the NAT default stays auto":
+    check not defaultNatConfig().hasExtIp
+    check defaultNatConfig().nat == NatStrategy.NatAuto
+    # NatAuto is the enum's zero value: a NatConfig built without a strategy maps.
+    check nat.NatConfig().nat == NatStrategy.NatAuto
 
   test "rejects an invalid thread count":
     expect ConfigurationError:
