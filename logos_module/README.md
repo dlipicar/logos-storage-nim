@@ -55,3 +55,8 @@ The pin belongs to the branch, so its program does too. The main checkout's `bin
 last SDK installed there, which can be another branch's. `tests/test_installs_match_lock` fails when
 `lcn-gen` resolves into an install other than the pinned one, and skips when there is no `lcn-gen` (a
 machine that only runs the suites, where nothing regenerates the kit).
+
+A machine that only runs the suites still keeps the SDK as a Nimble install: a copy in a directory
+named `pkgs2`, as `pkgs2/logos_sdk-<version>-<install_sha1>`, which `nimble.paths` names. The SDK's
+lockcheck reads the name, version and checksum from that path, so a copy anywhere else is no
+install, and the suite fails.
