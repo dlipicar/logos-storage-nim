@@ -11,6 +11,9 @@
 ##     `nat` is `none` (default) or `extip:127.0.0.1` (spike S3's configuration).
 ##   measure_stop leave [limitS]
 ##     how long a seeder that stopped stays in a `none` node's routing table.
+##   measure_stop watch [upS]
+##     the routing table against libp2p's connected peers, among a seeder and two
+##     peers for `upS`, then for 120 s after the seeder stops (readiness's offline rule).
 ##   measure_stop live [peers] [upS] [rounds]
 ##     `peers` helper peers on threads of their own (a seeder and peers bootstrapped
 ##     from it). In each round a node at `none` bootstrapped from the seeder runs for
@@ -25,6 +28,7 @@ from std/times import now, format
 import pkg/chronos
 import pkg/confutils
 import pkg/libp2p/protocols/protocol
+from pkg/libp2p/switch import connectedPeers
 import pkg/questionable/results
 
 import pkg/storage/discovery
@@ -123,6 +127,47 @@ proc leave(limit: Duration) {.async.} =
   say "stop total " & $report.totalMs & " ms, kad stopped " & $report.kadStopped &
     ", open after " & $report.openAfter
 
+proc watch(up: Duration) {.async.} =
+  ## The routing table against libp2p's connected peers, for readiness's offline rule:
+  ## among a seeder and two peers, then after the seeder stops.
+  var helpers: seq[HelperPeer]
+  helpers.add startSeeder(freshDir("watch-seed"), 0)
+  for i in 1 .. 2:
+    helpers.add startPeer(
+      freshDir("watch-peer" & $i),
+      @[
+        "--nat=extip:127.0.0.1",
+        "--listen-ip=127.0.0.1",
+        "--listen-port=0",
+        "--bootstrap-node=" & helpers[0].spr,
+      ],
+    )
+  let node = InnerNode.new(
+    load(freshDir("watch"), @["--nat=none", "--bootstrap-node=" & helpers[0].spr])
+  )
+  (await node.startListening()).tryGet()
+  node.startNetworkPhase()
+  proc connected(): int =
+    node.server.node.switch.connectedPeers().len
+
+  let t0 = Moment.now()
+  while Moment.now() - t0 < up:
+    await sleepAsync(10.seconds)
+    say "up " & $(Moment.now() - t0).seconds & " s: table " & $node.peerCount &
+      ", connected " & $connected()
+  helpers[0].stop()
+  let t1 = Moment.now()
+  say "seeder stopped"
+  while Moment.now() - t1 < 120.seconds:
+    await sleepAsync(5.seconds)
+    say "after " & $(Moment.now() - t1).seconds & " s: table " & $node.peerCount &
+      ", connected " & $connected()
+  let report = await node.stop()
+  say "stop total " & $report.totalMs & " ms, kad stopped " & $report.kadStopped &
+    ", open after " & $report.openAfter
+  for h in helpers[1 ..^ 1]:
+    h.stop()
+
 proc live(peers: int, up: Duration, rounds: int) {.async.} =
   var helpers: seq[HelperPeer]
   helpers.add startSeeder(freshDir("seed"), 0)
@@ -185,7 +230,9 @@ when isMainModule:
     )
   of "leave":
     waitFor leave(arg(1, 900).seconds)
+  of "watch":
+    waitFor watch(arg(1, 300).seconds)
   of "live":
     waitFor live(arg(1, 3), arg(2, 180).seconds, arg(3, 5))
   else:
-    quit "usage: measure_stop holder-late [stopAtS] [bootstrapTimeoutS] [nat] | leave [limitS] | live [peers] [upS] [rounds]"
+    quit "usage: measure_stop holder-late [stopAtS] [bootstrapTimeoutS] [nat] | leave [limitS] | watch [upS] | live [peers] [upS] [rounds]"
