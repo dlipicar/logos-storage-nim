@@ -44,7 +44,7 @@ proc jsonOutput(logLevel: LogLevel, msg: LogOutputStr) =
 
 proc setLogLevel*(level: string): ?!void =
   ## `log.level`, as storage's `--log-level`: a level (`trace` … `fatal`), then
-  ## `;topic:level` directives.
+  ## `;level:topic` directives (the level first, as chronicles reads them).
   try:
     updateLogLevel(level)
   except ValueError as exc:
