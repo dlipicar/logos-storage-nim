@@ -2,25 +2,27 @@
 ## figures). Not part of the suite: each case takes minutes. Run one case per process:
 ##
 ##   measure_stop holder-late [stopAtS] [bootstrapTimeoutS] [nat]
-##     a node at `none` whose only bootstrap node is a stalled holder. The stop comes
-##     at `stopAtS` (default 40 s: L1's AutoNAT dial gave up at 30 s, so Kademlia's own
-##     bootstrap dial is the one in flight). With `bootstrapTimeoutS`, Kademlia's
-##     bootstrap timeout is set to it before the node starts (the trial of a shorter
-##     `bootstrapTimeout`; storage's own is `bucketRefreshTime`, 10 min). After the
-##     stop's 5 s, the program waits for Kademlia's stop to end and reports when.
-##     `nat` is `none` (default) or `extip:127.0.0.1` (spike S3's configuration).
+##     a node whose only bootstrap node is a stalled holder. Storage's `start` returns
+##     once its AutoNAT dial to the holder gives up, and the program reports when; the
+##     stop comes `stopAtS` later (default 10 s), with Kademlia's own bootstrap dial in
+##     flight. With `bootstrapTimeoutS`, Kademlia's bootstrap timeout is set to it
+##     before the node starts (the withdrawn trial of a shorter `bootstrapTimeout`;
+##     storage's own is `bucketRefreshTime`, 10 min). After the stop's 5 s, the program
+##     waits for Kademlia's stop to end and reports when. `nat` is `extip:127.0.0.1`
+##     (the default, spike S3's configuration) or another `--nat` value.
 ##   measure_stop leave [limitS]
-##     how long a seeder that stopped stays in a `none` node's routing table.
+##     how long a seeder that stopped stays in a node's routing table.
 ##   measure_stop watch [upS]
 ##     the routing table against libp2p's connected peers, among a seeder and two
 ##     peers for `upS`, then for 120 s after the seeder stops (readiness's offline rule).
 ##   measure_stop live [peers] [upS] [rounds]
 ##     `peers` helper peers on threads of their own (a seeder and peers bootstrapped
-##     from it). In each round a node at `none` bootstrapped from the seeder runs for
+##     from it). In each round a node bootstrapped from the seeder runs for
 ##     `upS`, then stops: how often a stop meets a dial in flight.
 ##
-## Nothing is sent to the LAN's router: the helpers are `extip:127.0.0.1` and the
-## measured node is `none` with loopback bootstrap nodes (L3's guard).
+## Nothing is sent to the LAN's router: every node is `extip:127.0.0.1` by default, with
+## loopback bootstrap nodes, so storage builds no port mapper. A `nat` argument of
+## `auto` would build one: never on the LAN.
 
 import std/[importutils, os, strutils]
 from std/times import now, format
@@ -61,27 +63,27 @@ proc say(msg: string) =
 proc listen(
     node: InnerNode, bootstrapTimeout: Duration
 ): Future[void] {.async: (raises: [CatchableError]).} =
-  ## `InnerNode.startListening`, with Kademlia's bootstrap timeout set between
+  ## `InnerNode.start`, with Kademlia's bootstrap timeout set between
   ## `StorageServer.new` and its start when `bootstrapTimeout` is not zero.
   if bootstrapTimeout == ZeroDuration:
-    (await node.startListening()).tryGet()
+    (await node.start()).tryGet()
     return
   privateAccess(InnerNode)
   checkStateDir(node.stateDir).tryGet()
   let server = StorageServer.new(node.conf, loadKey(node.stateDir).tryGet())
   server.node.discovery.kad.config.bootstrapTimeout = bootstrapTimeout
   node.server = server
-  await server.startListening()
+  await server.start()
 
 proc holderLate(stopAt, bootstrapTimeout: Duration, nat: string) {.async.} =
   let stalled = startHolder()
   let node = InnerNode.new(
     load(freshDir("holder-late"), @["--nat=" & nat, "--bootstrap-node=" & stalled.spr])
   )
+  let startBegan = Moment.now()
   await node.listen(bootstrapTimeout)
-  node.startNetworkPhase()
-  say "listening at nat " & nat & "; bootstrap timeout " & $bootstrapTimeout &
-    "; stop at " & $stopAt
+  say "started at nat " & nat & " after " & $(Moment.now() - startBegan).milliseconds &
+    " ms; bootstrap timeout " & $bootstrapTimeout & "; stop in " & $stopAt
   var last = 0
   let t0 = Moment.now()
   while Moment.now() - t0 < stopAt:
@@ -89,15 +91,13 @@ proc holderLate(stopAt, bootstrapTimeout: Duration, nat: string) {.async.} =
     if stalled.accepts != last:
       last = stalled.accepts
       say "holder accepts " & $last & " at " & $(Moment.now() - t0).milliseconds & " ms"
-  say "network phase " & $node.networkPhase & ", holder accepts " & $stalled.accepts &
-    ", open " & $openCounters()
+  say "holder accepts " & $stalled.accepts & ", open " & $openCounters()
 
   let began = Moment.now()
   let report = await node.stop()
   say "stop returned: total " & $report.totalMs & " ms (stop " & $report.stopMs &
     ", close " & $report.closeMs & "), kad stopped " & $report.kadStopped &
-    ", network joined " & $report.networkJoined & ", open after " & $report.openAfter &
-    ", holder accepts " & $stalled.accepts
+    ", open after " & $report.openAfter & ", holder accepts " & $stalled.accepts
 
   while node.stillStopping and Moment.now() - began < 480.seconds:
     await sleepAsync(1.seconds)
@@ -107,13 +107,12 @@ proc holderLate(stopAt, bootstrapTimeout: Duration, nat: string) {.async.} =
   stalled.stop()
 
 proc leave(limit: Duration) {.async.} =
-  ## How long a seeder that stopped stays in a `none` node's routing table.
+  ## How long a seeder that stopped stays in a node's routing table.
   let seed = startSeeder(freshDir("leave-seed"), 0)
   let node = InnerNode.new(
-    load(freshDir("leave"), @["--nat=none", "--bootstrap-node=" & seed.spr])
+    load(freshDir("leave"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & seed.spr])
   )
-  (await node.startListening()).tryGet()
-  node.startNetworkPhase()
+  (await node.start()).tryGet()
   while node.peerCount == 0:
     await sleepAsync(100.milliseconds)
   say "table " & $node.peerCount & " peers; stopping the seeder"
@@ -143,10 +142,12 @@ proc watch(up: Duration) {.async.} =
       ],
     )
   let node = InnerNode.new(
-    load(freshDir("watch"), @["--nat=none", "--bootstrap-node=" & helpers[0].spr])
+    load(
+      freshDir("watch"),
+      @["--nat=extip:127.0.0.1", "--bootstrap-node=" & helpers[0].spr],
+    )
   )
-  (await node.startListening()).tryGet()
-  node.startNetworkPhase()
+  (await node.start()).tryGet()
   proc connected(): int =
     node.server.node.switch.connectedPeers().len
 
@@ -187,11 +188,11 @@ proc live(peers: int, up: Duration, rounds: int) {.async.} =
   for round in 1 .. rounds:
     let node = InnerNode.new(
       load(
-        freshDir("live" & $round), @["--nat=none", "--bootstrap-node=" & helpers[0].spr]
+        freshDir("live" & $round),
+        @["--nat=extip:127.0.0.1", "--bootstrap-node=" & helpers[0].spr],
       )
     )
-    (await node.startListening()).tryGet()
-    node.startNetworkPhase()
+    (await node.start()).tryGet()
     await sleepAsync(up)
     let peersSeen = node.peerCount
     let report = await node.stop()
@@ -221,12 +222,12 @@ when isMainModule:
   case (if args.len > 0: args[0] else: "")
   of "holder-late":
     waitFor holderLate(
-      arg(1, 40).seconds,
+      arg(1, 10).seconds,
       arg(2, 0).seconds,
       if args.len > 3:
         args[3]
       else:
-        "none",
+        "extip:127.0.0.1",
     )
   of "leave":
     waitFor leave(arg(1, 900).seconds)

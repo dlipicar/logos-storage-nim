@@ -3,8 +3,8 @@
 ## seed, with a stalled bootstrap peer, with a seeder that stops and comes back, and
 ## with a peer that accepts and resets.
 ##
-## No run sends to the LAN's router: the nodes are `extip:127.0.0.1`, or `none` with
-## loopback bootstrap peers, where L3's guard returns before `initPlum`.
+## No run sends to the LAN's router: every node is `extip:127.0.0.1`, where storage
+## builds no AutoNAT client and so no port mapper.
 
 import std/[os, sequtils]
 
@@ -60,93 +60,55 @@ suite "readiness's step":
     )
 
   proc inputs(
-      phase: NetworkPhase,
       connected = false,
       answered = false,
       sinceStart = 1.seconds,
       sinceEvidence = ZeroDuration,
   ): ReadinessInputs =
     ReadinessInputs(
-      networkPhase: phase,
       connected: connected,
       answered: answered,
       sinceStart: sinceStart,
       sinceEvidence: sinceEvidence,
     )
 
-  test "starting while the network phase runs, inside its timeout":
-    check Readiness.starting.next(
-      inputs(NetworkPhase.running, connected = true, answered = true), withBoot
-    ) == Readiness.starting
-    check Readiness.starting.next(inputs(NetworkPhase.running), alone) ==
-      Readiness.starting
+  test "starting until there is evidence: a connected peer or an answered probe":
+    check Readiness.starting.next(inputs(connected = true), withBoot) == Readiness.ready
+    check Readiness.starting.next(inputs(answered = true), withBoot) == Readiness.ready
+    check Readiness.starting.next(inputs(), withBoot) == Readiness.starting
+    check Readiness.starting.next(inputs(), alone) == Readiness.ready
 
-  test "ready once the network phase has ended with evidence: a connected peer or an answered probe":
-    check Readiness.starting.next(
-      inputs(NetworkPhase.succeeded, connected = true), withBoot
-    ) == Readiness.ready
-    check Readiness.starting.next(
-      inputs(NetworkPhase.succeeded, answered = true), withBoot
-    ) == Readiness.ready
-    check Readiness.starting.next(inputs(NetworkPhase.succeeded), withBoot) ==
+  test "offline when the timeout passes in starting, with bootstrap nodes":
+    check Readiness.starting.next(inputs(sinceStart = 119.seconds), withBoot) ==
       Readiness.starting
-    check Readiness.starting.next(inputs(NetworkPhase.succeeded), alone) ==
+    check Readiness.starting.next(inputs(sinceStart = 120.seconds), withBoot) ==
+      Readiness.offline
+    # Without bootstrap nodes the first step is `ready`.
+    check Readiness.starting.next(inputs(sinceStart = 120.seconds), alone) ==
       Readiness.ready
 
-  test "offline when the network phase's timeout passes in starting":
-    check Readiness.starting.next(
-      inputs(NetworkPhase.running, sinceStart = 120.seconds), withBoot
-    ) == Readiness.offline
-    check Readiness.starting.next(
-      inputs(NetworkPhase.succeeded, sinceStart = 121.seconds), withBoot
-    ) == Readiness.offline
-    check Readiness.starting.next(
-      inputs(NetworkPhase.running, sinceStart = 120.seconds), alone
-    ) == Readiness.offline
-
   test "with bootstrap nodes, offline after offline_after with no connected peer and no answer":
+    check Readiness.ready.next(inputs(sinceEvidence = 29.seconds), withBoot) ==
+      Readiness.ready
+    check Readiness.ready.next(inputs(sinceEvidence = 30.seconds), withBoot) ==
+      Readiness.offline
     check Readiness.ready.next(
-      inputs(NetworkPhase.succeeded, sinceEvidence = 29.seconds), withBoot
+      inputs(connected = true, sinceEvidence = 30.seconds), withBoot
     ) == Readiness.ready
     check Readiness.ready.next(
-      inputs(NetworkPhase.succeeded, sinceEvidence = 30.seconds), withBoot
-    ) == Readiness.offline
-    check Readiness.ready.next(
-      inputs(NetworkPhase.succeeded, connected = true, sinceEvidence = 30.seconds),
-      withBoot,
-    ) == Readiness.ready
-    check Readiness.ready.next(
-      inputs(NetworkPhase.succeeded, answered = true, sinceEvidence = 30.seconds),
-      withBoot,
+      inputs(answered = true, sinceEvidence = 30.seconds), withBoot
     ) == Readiness.ready
 
-  test "without bootstrap nodes, nothing makes it offline but the network phase":
+  test "without bootstrap nodes, nothing makes it offline but the stop":
     check Readiness.ready.next(
-      inputs(NetworkPhase.succeeded, sinceEvidence = 1.hours, sinceStart = 2.hours),
-      alone,
+      inputs(sinceEvidence = 1.hours, sinceStart = 2.hours), alone
     ) == Readiness.ready
 
   test "back to ready on an answered probe, not on a bare connection":
-    check Readiness.offline.next(
-      inputs(NetworkPhase.succeeded, answered = true), withBoot
-    ) == Readiness.ready
-    check Readiness.offline.next(
-      inputs(NetworkPhase.succeeded, connected = true), withBoot
-    ) == Readiness.offline
-    check Readiness.offline.next(inputs(NetworkPhase.succeeded), withBoot) ==
-      Readiness.offline
-    check Readiness.offline.next(
-      inputs(NetworkPhase.running, answered = true), withBoot
-    ) == Readiness.offline
-    check Readiness.offline.next(inputs(NetworkPhase.succeeded), alone) ==
-      Readiness.ready
-
-  test "a failed network phase is offline from any state":
-    for state in Readiness:
-      check state.next(
-        inputs(NetworkPhase.failed, connected = true, answered = true), withBoot
-      ) == Readiness.offline
-      check state.next(inputs(NetworkPhase.failed), alone) == Readiness.offline
+    check Readiness.offline.next(inputs(answered = true), withBoot) == Readiness.ready
+    check Readiness.offline.next(inputs(connected = true), withBoot) == Readiness.offline
+    check Readiness.offline.next(inputs(), withBoot) == Readiness.offline
+    check Readiness.offline.next(inputs(), alone) == Readiness.ready
 
 suite "readiness over a node on loopback":
   var seed: HelperPeer
@@ -164,16 +126,15 @@ suite "readiness over a node on loopback":
       networkPhaseTimeout: networkPhaseTimeout,
     )
 
-  test "with a bootstrap seeder at nat none: starting, then ready; offline at the stop":
+  test "with a bootstrap seeder: starting, then ready; offline at the stop":
     var events: seq[Readiness]
     proc record(state: Readiness) {.gcsafe, raises: [].} =
       events.add state
 
     let node = InnerNode.new(
-      load(freshDir("boot"), @["--nat=none", "--bootstrap-node=" & seed.spr])
+      load(freshDir("boot"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & seed.spr])
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     let poll = ReadinessPoll.new(node, rules(2.seconds, 10.seconds), record, Fast)
     poll.start()
     check poll.state == Readiness.starting
@@ -187,7 +148,7 @@ suite "readiness over a node on loopback":
     check report.kadStopped
     check report.openAfter.len == 0
 
-  test "all bootstrap nodes dead at start: starting, then offline at the network phase's timeout":
+  test "all bootstrap nodes dead at start: starting, then offline at the timeout":
     # G427's F1: the table holds the bootstrap nodes from construction, unprobed, so its
     # count says nothing about a dead seed. The seed here is a seeder that has stopped:
     # its loopback port refuses. Before G427 the node turned ready within 0.4 s.
@@ -201,18 +162,15 @@ suite "readiness over a node on loopback":
       events.add (state, Moment.now() - t0)
 
     let node = InnerNode.new(
-      load(freshDir("dead"), @["--nat=none", "--bootstrap-node=" & deadSpr])
+      load(freshDir("dead"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & deadSpr])
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     let poll = ReadinessPoll.new(node, rules(2.seconds, 6.seconds), record, Fast)
     poll.start()
-    check eventually(node.networkPhase != NetworkPhase.running, timeout = 5_000)
     check eventually(poll.state == Readiness.offline, timeout = 8_000)
-    echo "  dead seed: network phase ",
-      node.networkPhase, ", table ", node.peerCount, ", events ", events,
-      ", probe rounds ", poll.probeRounds, ", answers ", poll.probeAnswers
-    check node.networkPhase == NetworkPhase.succeeded
+    echo "  dead seed: table ",
+      node.peerCount, ", events ", events, ", probe rounds ", poll.probeRounds,
+      ", answers ", poll.probeAnswers
     check node.peerCount == 1
     check events.len == 1
     check events.len > 0 and events[0][0] == Readiness.offline
@@ -229,14 +187,12 @@ suite "readiness over a node on loopback":
       events.add state
 
     let node = InnerNode.new(
-      load(freshDir("idle"), @["--nat=none", "--bootstrap-node=" & seed.spr])
+      load(freshDir("idle"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & seed.spr])
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     let poll = ReadinessPoll.new(node, rules(1.seconds, 10.seconds), record, Fast)
     poll.start()
     check eventually(poll.state == Readiness.ready, timeout = 10_000)
-    check eventually(node.networkPhase == NetworkPhase.succeeded, timeout = 10_000)
 
     # What an idle node meets after libp2p's five-minute idle timeout (G427's F2).
     let answersBefore = poll.probeAnswers
@@ -268,10 +224,11 @@ suite "readiness over a node on loopback":
       events.add (state, Moment.now() - t0)
 
     let node = InnerNode.new(
-      load(freshDir("only"), @["--nat=none", "--bootstrap-node=" & first.spr])
+      load(
+        freshDir("only"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & first.spr]
+      )
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     let poll = ReadinessPoll.new(node, rules(2.seconds, 10.seconds), record, Fast)
     poll.start()
     check eventually(poll.state == Readiness.ready, timeout = 10_000)
@@ -308,10 +265,9 @@ suite "readiness over a node on loopback":
       events.add state
 
     let node = InnerNode.new(
-      load(freshDir("read"), @["--nat=none", "--bootstrap-node=" & deadSpr])
+      load(freshDir("read"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & deadSpr])
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     # No scheduled round after the first: only the read starts one.
     let poll = ReadinessPoll.new(
       node,
@@ -348,10 +304,11 @@ suite "readiness over a node on loopback":
       events.add (state, Moment.now() - t0)
 
     let node = InnerNode.new(
-      load(freshDir("flaky"), @["--nat=none", "--bootstrap-node=" & flaky.spr])
+      load(
+        freshDir("flaky"), @["--nat=extip:127.0.0.1", "--bootstrap-node=" & flaky.spr]
+      )
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     let poll = ReadinessPoll.new(node, rules(2.seconds, 4.seconds), record, Fast)
     poll.start()
     await sleepAsync(10.seconds)
@@ -375,8 +332,7 @@ suite "readiness over a node on loopback":
       events.add state
 
     let node = InnerNode.new(load(freshDir("alone"), @["--nat=extip:127.0.0.1"]))
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    check (await node.start()).isOk
     let poll = ReadinessPoll.new(
       node,
       ReadinessRules(
@@ -398,10 +354,11 @@ suite "readiness over a node on loopback":
     await poll.stop()
     discard await node.stop()
 
-  test "a stalled bootstrap node holds the network phase: offline at its timeout, then the stop":
-    # The stop's figures are §3.8's measurement of a destroy during the network phase
-    # against the holder: L1's AutoNAT dial and Kademlia's bootstrap dial are both in
-    # flight to it.
+  test "a stalled bootstrap node holds the start for one dial timeout, then offline, then the stop":
+    # Storage's `start` waits for its AutoNAT dial to each bootstrap node (L1 dropped,
+    # 2026-11-22): against a holder that accepts and never answers, that is one dial
+    # timeout. The README's startup-deadline note rests on this figure. The stop's
+    # figures are §3.8's against the holder: Kademlia's own dial to it may be in flight.
     var
       events: seq[Readiness]
       stalled = startHolder()
@@ -409,24 +366,26 @@ suite "readiness over a node on loopback":
       events.add state
 
     let node = InnerNode.new(
-      load(freshDir("stalled"), @["--nat=none", "--bootstrap-node=" & stalled.spr])
+      load(
+        freshDir("stalled"),
+        @["--nat=extip:127.0.0.1", "--bootstrap-node=" & stalled.spr],
+      )
     )
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
+    let startBegan = Moment.now()
+    check (await node.start()).isOk
+    let startMs = (Moment.now() - startBegan).milliseconds
+    check stalled.accepts >= 1
     let poll = ReadinessPoll.new(node, rules(2.seconds, 1.seconds), record, Fast)
     poll.start()
     check eventually(poll.state == Readiness.offline, timeout = 5_000)
     check events == @[Readiness.offline]
-    check node.networkPhase == NetworkPhase.running
-    check stalled.accepts >= 1
-    check poll.probeRounds == 0 # no probe while the network phase runs
 
     await poll.stop()
     let report = await node.stop()
-    echo "  stop during the network phase, against the holder: total ",
-      report.totalMs, " ms (stop ", report.stopMs, ", close ", report.closeMs,
-      "), kad stopped ", report.kadStopped, ", network phase joined ",
-      report.networkJoined, ", open after ", report.openAfter, ", holder accepts ",
-      stalled.accepts
+    echo "  stalled bootstrap node: start ",
+      startMs, " ms; stop total ", report.totalMs, " ms (stop ", report.stopMs,
+      ", close ", report.closeMs, "), kad stopped ", report.kadStopped, ", open after ",
+      report.openAfter, ", holder accepts ", stalled.accepts
+    check startMs >= 30_000 and startMs < 65_000
     check report.totalMs < 6_000
     stalled.stop()

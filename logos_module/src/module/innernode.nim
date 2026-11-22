@@ -1,21 +1,33 @@
 ## storage_module's inner node (plan §3.4 and §3.8; G427, G430): the state directory,
-## the key, the `StorageServer`, its two phases, and its stop in §3.8's order.
+## the key, the `StorageServer`, its start, and its stop in §3.8's order.
 ##
 ## It imports no SDK module: the kit layer maps these results to the module's answers.
 ## Everything here runs on the module thread (plan §3.2), and one `StorageServer` at a
 ## time lives on it (S4: taskpools keeps its root worker in a threadvar).
+##
+## Storage is wrapped as it is (the owner's rule, 2026-11-22; G432). Its `start` and
+## `stop` leave one defect the module must handle (upstream draft #208): a `start` that
+## fails after it armed maintenance's timer leaves `stop` a no-op, and a `stop` that
+## fails can skip the timer's stop. `close` then shuts the stores under the armed timer,
+## and its next tick crashes the process. After either failure, `stopParts` stops the
+## parts itself before `close`. It reads two private fields through `privateAccess`,
+## `maintenance` and `mixTransport`, so a rename there fails this module's build. Re-read storage's `start` and `stop` at
+## each bump (README).
 
 {.push raises: [], gcsafe.}
 
-import std/[algorithm, os, sequtils, sets, tables]
+import std/[algorithm, importutils, options, os, sequtils, sets, strutils, tables]
 
 import pkg/chronos
 import pkg/questionable/results
 import pkg/libp2p/peerid
 import pkg/libp2p/routing_record
-from pkg/libp2p/switch import connectedPeers
+from pkg/libp2p/switch import connectedPeers, stop
 from pkg/libp2p/protocols/kademlia import stop
 from pkg/libp2p/protocols/kademlia/find import lookupCheck
+from pkg/libp2p/protocols/connectivity/autonatv2/service import stop
+from pkg/libp2p/services/autorelayservice import isRunning, stop
+from pkg/libp2p_mix_transport/transport import stop
 # `StorageServer.new` is generic (`T: type`), so it is instantiated here, and its
 # `ManifestProtocol.new` assigns `self.codec`: libp2p's `codec=` must be in scope.
 import pkg/libp2p/protocols/protocol
@@ -26,8 +38,16 @@ import pkg/storage/discovery
 import pkg/storage/logutils
 import pkg/storage/node
 import pkg/storage/storage
+from pkg/storage/blockexchange/engine/engine import detach
+from pkg/storage/downloadtransport import DownloadTransport
+from pkg/storage/nat import stop
+from pkg/storage/stores/maintenance import stop
+from pkg/storage/stores/repostore import stop
 from pkg/storage/utils/fileutils import checkAndCreateDataDir
 from pkg/storage/utils/keyutils import setupKey
+from pkg/storage/utils/natutils import NatConfig
+
+import ./natdefault
 
 export conf, storage
 
@@ -36,6 +56,10 @@ const
     ## `<state>/key`, made at the first start and never overwritten (§4.1)
   StopBudget* = 5.seconds
     ## §3.8: the stop waits for Kademlia's stop until this long after it began.
+  SwitchStopBound* = 5.seconds
+    ## [G432] `stopParts` races the switch's stop against this, as storage's own `stop`
+    ## does with its `SwitchStopTimeout`: a dial abandoned before the stop can hold
+    ## `switch.stop` for the dialer's whole timeout.
 
 type
   StillStoppingError* = object of CatchableError
@@ -46,29 +70,23 @@ type
     ## still hold the stores, a socket or a loop. A new node on this thread would open
     ## the same repository beside it, so the instance must be released instead.
 
-  NetworkPhase* {.pure.} = enum
-    notStarted
-    running
-    succeeded
-    failed
-
   InnerNode* = ref object
     conf: StorageConf
+    natDefault: bool ## `conf.nat` is the default `extip`, found again at each start
     server: StorageServer
-    networkFut: Future[void]
-    networkPhase: NetworkPhase
-    networkError: string
     kadStop: Future[void] ## the last stop's `kad.stop()`, which may still run
     unclean: string
-      ## Set when a stop, a close or a failed listen's close failed; never cleared.
-      ## Storage's own rollback and `close` (L1) should leave it unset: it is the
-      ## backstop for a path nobody has found (Fable, storage-partial-start.md §3).
+      ## Set when a stop, a close, or the parts' stop or close after a failed start
+      ## failed; never cleared. After a failed start, `stopParts` should leave it unset:
+      ## it is the backstop for a path nobody has found (Fable,
+      ## storage-partial-start.md §3).
 
   StopReport* = object
     hadServer*: bool ## false: there was no node to stop
     kadStopped*: bool ## Kademlia's stop ended inside the budget
-    networkJoined*: bool ## the network phase had ended by then too
-    stopError*, closeError*: string
+    stopError*: string ## `StorageServer.stop`'s failure
+    partsError*: string ## `stopParts`'s failures, after a failed `StorageServer.stop`
+    closeError*: string
     stopMs*, closeMs*, totalMs*: int64
     openAfter*: seq[(string, int64)]
       ## chronos's tracker counters still open when the stop returned (§3.8: the dials
@@ -84,9 +102,12 @@ proc openCounters*(): seq[(string, int64)] =
     if counter.opened != counter.closed:
       result.add((name, int64(counter.opened) - int64(counter.closed)))
 
-proc new*(T: type InnerNode, conf: StorageConf): InnerNode =
-  ## `conf.dataDir` is the module's state directory (D21); `config.nim` sets it.
-  InnerNode(conf: conf)
+proc new*(T: type InnerNode, conf: StorageConf, natDefault = false): InnerNode =
+  ## `conf.dataDir` is the module's state directory (D21); `config.nim` sets it. With
+  ## `natDefault`, each start replaces `conf.nat`'s address with the default one
+  ## found then (`natdefault.nim`): a node that started offline then announces its
+  ## interface address from its next start on.
+  InnerNode(conf: conf, natDefault: natDefault)
 
 func stateDir*(n: InnerNode): string =
   string(n.conf.dataDir)
@@ -94,29 +115,26 @@ func stateDir*(n: InnerNode): string =
 func server*(n: InnerNode): StorageServer =
   n.server
 
-func networkPhase*(n: InnerNode): NetworkPhase =
-  n.networkPhase
-
-func networkError*(n: InnerNode): string =
-  n.networkError
-
 func hasBootstrap*(n: InnerNode): bool =
   n.conf.bootstrapNodes.len > 0
 
 func unclean*(n: InnerNode): string =
-  ## Why the last node did not stop cleanly, or "". Once set, `startListening` refuses
+  ## Why the last node did not stop cleanly, or "". Once set, `start` refuses
   ## and the module reports the failure, so the instance is released and realized
   ## again on a new thread.
   n.unclean
 
 func uncleanFrom*(report: StopReport): string =
-  ## The mark a stop's report sets: its stop error and its close error, or "".
-  if report.stopError.len > 0:
-    result = "stop: " & report.stopError
-  if report.closeError.len > 0:
-    if result.len > 0:
-      result.add "; "
-    result.add "close: " & report.closeError
+  ## The mark a stop's report sets: its stop, parts and close errors, or "".
+  for (name, error) in [
+    ("stop", report.stopError),
+    ("parts", report.partsError),
+    ("close", report.closeError),
+  ]:
+    if error.len > 0:
+      if result.len > 0:
+        result.add "; "
+      result.add name & ": " & error
 
 func stillStopping*(n: InnerNode): bool =
   ## Kademlia's stop from the last stop has not ended: `storage.start` answers
@@ -144,9 +162,10 @@ proc probeTargets*(n: InnerNode, count: int): seq[PeerRecord] =
   ##
   ## [IMPL] A bootstrap node's addresses come from its SPR when the address book has
   ## none. Identify replaces a peer's addresses with the ones it announces, filtered by
-  ## this node's address policy, and drops the entry when none passes: at `none` or
-  ## `upnp`, storage's policy is `dialableMixAddressPolicy`, so a seed on a private or
-  ## loopback address keeps no address once it has been identified.
+  ## this node's address policy, and drops the entry when none passes: when a bootstrap
+  ## node or the external address is public, storage's policy is
+  ## `dialableMixAddressPolicy`, so a seed on a private or loopback address keeps no
+  ## address once it has been identified.
   if n.server.isNil or count <= 0:
     return
   var
@@ -195,7 +214,7 @@ proc probe*(
   )
 
 proc checkStateDir*(stateDir: string): ?!void =
-  ## §3.4, the listening phase's first step: the state directory exists, has mode
+  ## §3.4, the start's first step: the state directory exists, has mode
   ## 0700 and can be written, so that `StorageServer.new`'s datastore `expect`s cannot
   ## fire. Storage's own check sets the mode when it differs, as libstorage's does.
   if stateDir.len == 0 or not dirExists(stateDir):
@@ -226,22 +245,102 @@ proc loadKey*(stateDir: string): ?!StoragePrivateKey =
     return failure("storage_module cannot use its key at <state>/key: " & err.msg)
   success key
 
+proc stopParts(s: StorageServer): Future[string] {.async: (raises: []).} =
+  ## [G432] The remedy for #208: the parts' stops, each guarded on its own, after a
+  ## failed `start` or a failed `stop` and before `close`. Each one returns at once on
+  ## a part that never started or already stopped (Fable, storage-partial-start.md §1;
+  ## re-read at each bump). In order:
+  ## 1. maintenance, first: its timer reads the repo store that `close` shuts;
+  ## 2. the NAT mapper, when there is one (none at `extip`);
+  ## 3. mix's transport, then its BlockExchange instance, as storage's `stop` does;
+  ## 4. AutoRelay when it runs, and AutoNAT when there is one;
+  ## 5. the switch, raced against `SwitchStopBound`;
+  ## 6. the node (its tracked futures and its engine), then the repo store.
+  ## The caller has started Kademlia's stop, so the switch's own call to it returns at
+  ## once. Returns the failures, joined, or "". A switch stop that outlasts its bound
+  ## is not one: storage's own `stop` only warns of it too.
+  privateAccess(StorageServer)
+  var failures: seq[string]
+  let
+    node = s.node
+    switch = node.switch
+
+  if not s.maintenance.isNil:
+    await s.maintenance.stop()
+
+  if s.natMapper.isSome:
+    s.natMapper.get.stop()
+
+  if not s.mixTransport.isNil:
+    try:
+      await noCancel s.mixTransport.stop()
+    except CatchableError as exc:
+      failures.add "mix transport: " & exc.msg
+    await node.engine.detach(DownloadTransport.Mix)
+    s.mixTransport = nil
+
+  if s.autoRelayService.isSome and s.autoRelayService.get.isRunning:
+    try:
+      await noCancel s.autoRelayService.get.stop(switch)
+    except CatchableError as exc:
+      failures.add "AutoRelay: " & exc.msg
+
+  if s.autonatService.isSome:
+    try:
+      await noCancel s.autonatService.get.stop(switch)
+    except CatchableError as exc:
+      failures.add "AutoNAT: " & exc.msg
+
+  let
+    switchStop = switch.stop()
+    bound = sleepAsync(SwitchStopBound)
+  try:
+    discard await noCancel race(switchStop, bound)
+  except CatchableError as exc:
+    failures.add "switch: " & exc.msg
+  if not switchStop.finished:
+    warn "storage_module: the switch's stop outlasted its bound, continuing",
+      bound = SwitchStopBound
+  else:
+    bound.cancelSoon()
+    if not switchStop.completed:
+      failures.add "switch: its stop was cancelled"
+
+  try:
+    await noCancel node.stop()
+  except CatchableError as exc:
+    failures.add "node: " & exc.msg
+
+  await s.repoStore.stop()
+  failures.join("; ")
+
 proc discardServer(n: InnerNode) {.async: (raises: []).} =
-  ## After a failed listening phase: close what `StorageServer.new` opened.
+  ## After a failed start: storage's `stop` does nothing then (#208), so the parts are
+  ## stopped here, then `close` shuts what `StorageServer.new` opened.
   if n.server.isNil:
     return
+  n.kadStop = n.server.node.discovery.kad.stop()
+  var mark = ""
+  let parts = await noCancel n.server.stopParts()
+  if parts.len > 0:
+    warn "storage_module: stopping a node that failed to start", error = parts
+    mark = "parts after a failed start: " & parts
   try:
     await noCancel n.server.close()
   except CatchableError as exc:
-    warn "storage_module: closing a node that failed to listen", error = exc.msg
-    n.unclean = "close after a failed listen: " & exc.msg
+    warn "storage_module: closing a node that failed to start", error = exc.msg
+    if mark.len > 0:
+      mark.add "; "
+    mark.add "close after a failed start: " & exc.msg
+  if mark.len > 0:
+    n.unclean = mark
   n.server = nil
 
-proc startListening*(
-    n: InnerNode
-): Future[?!void] {.async: (raises: [CancelledError]).} =
-  ## The listening phase (§3.4): the state directory, the key, `StorageServer.new`,
-  ## then L1's `startListening`. It returns when the switch listens.
+proc start*(n: InnerNode): Future[?!void] {.async: (raises: [CancelledError]).} =
+  ## The start (§3.4), one phase: the state directory, the key, `StorageServer.new`,
+  ## then storage's own `start`. It returns when that does, after the bootstrap
+  ## AutoNAT dials: a stalled bootstrap node holds it for one dial timeout, about 60 s
+  ## (README). The owner's rule (2026-11-22) dropped L1's split.
   if not n.server.isNil:
     return failure("storage_module's node is already built")
   if n.unclean.len > 0:
@@ -260,66 +359,44 @@ proc startListening*(
   ?checkStateDir(n.stateDir)
   let key = ?loadKey(n.stateDir)
 
+  var conf = n.conf
+  if n.natDefault:
+    conf.nat =
+      NatConfig(hasExtIp: true, extIp: defaultExtIp(conf.listenIp, conf.bootstrapNodes))
+    info "storage_module: network.nat is unset, so the node announces its default address",
+      address = $conf.nat.extIp
+
   try:
-    n.server = StorageServer.new(n.conf, key)
+    n.server = StorageServer.new(conf, key)
   except CatchableError as exc:
     return failure("storage_module could not build its node: " & exc.msg)
 
-  n.networkFut = nil
-  n.networkPhase = NetworkPhase.notStarted
-  n.networkError = ""
-
   try:
-    await n.server.startListening()
+    await n.server.start()
   except CancelledError as exc:
     await n.discardServer()
     raise exc
   except CatchableError as exc:
     await n.discardServer()
-    return failure("storage_module's node could not start listening: " & exc.msg)
+    return failure("storage_module's node could not start: " & exc.msg)
 
   success()
-
-proc runNetwork(n: InnerNode) {.async: (raises: [CancelledError]).} =
-  n.networkPhase = NetworkPhase.running
-  try:
-    await n.server.startNetwork()
-    n.networkPhase = NetworkPhase.succeeded
-  except CancelledError as exc:
-    n.networkPhase = NetworkPhase.failed
-    n.networkError = "cancelled"
-    raise exc
-  except CatchableError as exc:
-    n.networkPhase = NetworkPhase.failed
-    n.networkError = exc.msg
-
-proc startNetworkPhase*(n: InnerNode) =
-  ## The network phase (§3.4), a tracked future on the module thread: L1's
-  ## `startNetwork`, which holds the bootstrap AutoNAT dials and AutoNAT's start.
-  ## Readiness then waits for the routing table.
-  doAssert not n.server.isNil and n.networkFut.isNil
-  n.networkFut = n.runNetwork()
 
 proc stop*(
     n: InnerNode, budget = StopBudget
 ): Future[StopReport] {.async: (raises: []).} =
   ## §3.8's order, for a destroy and for `storage.stop` after its drain. The caller has
   ## cancelled its transfers and the readiness poll already.
-  ## 1. the network phase is cancelled, and joined below;
-  ## 2. Kademlia's stop is started, so `switch.stop`'s own call to it returns at once;
-  ## 3. `StorageServer.stop`, then `close`: the durable work comes first;
-  ## 4. Kademlia's stop and the network phase are awaited until `budget` after the stop
-  ##    began, an absolute point. Dials still in flight then are the counted leftover.
+  ## 1. Kademlia's stop is started, so `switch.stop`'s own call to it returns at once;
+  ## 2. `StorageServer.stop`; when it fails, `stopParts` (#208, G432);
+  ## 3. `close`: the durable work comes first;
+  ## 4. Kademlia's stop is awaited until `budget` after the stop began, an absolute
+  ##    point. Dials still in flight then are the counted leftover.
   let began = Moment.now()
   var report = StopReport(hadServer: not n.server.isNil)
   if n.server.isNil:
     report.kadStopped = not n.stillStopping
-    report.networkJoined = true
     return report
-
-  let network = n.networkFut
-  if not network.isNil and not network.finished:
-    network.cancelSoon()
 
   n.kadStop = n.server.node.discovery.kad.stop()
 
@@ -328,6 +405,8 @@ proc stop*(
     await noCancel n.server.stop()
   except CatchableError as exc:
     report.stopError = exc.msg
+  if report.stopError.len > 0:
+    report.partsError = await noCancel n.server.stopParts()
   report.stopMs = ms(Moment.now() - stopBegan)
 
   let closeBegan = Moment.now()
@@ -340,22 +419,18 @@ proc stop*(
   if mark.len > 0:
     n.unclean = mark
 
-  var waits = @[FutureBase(n.kadStop)]
-  if not network.isNil:
-    waits.add FutureBase(network)
   let left = began + budget - Moment.now()
   if left > ZeroDuration:
     try:
-      discard await allFutures(waits).withTimeout(left)
+      # Through `allFutures`: `withTimeout` cancels what it wraps, and Kademlia's stop
+      # must run on.
+      discard await allFutures(@[FutureBase(n.kadStop)]).withTimeout(left)
     except CancelledError:
       discard
 
   report.kadStopped = n.kadStop.finished
-  report.networkJoined = network.isNil or network.finished
   report.totalMs = ms(Moment.now() - began)
   report.openAfter = openCounters()
 
   n.server = nil
-  n.networkFut = nil
-  n.networkPhase = NetworkPhase.notStarted
   return report

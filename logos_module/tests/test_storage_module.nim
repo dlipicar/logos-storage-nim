@@ -191,16 +191,20 @@ suite "storage_module through its C symbols":
   test "a refused configuration fails init in the module's words":
     let dir = freshDir("refused")
     var ctx: ptr LogosModuleContext
-    let (code, message) = initModule(dir, cborMap(), ctx)
+    # `auto` without a bootstrap node: refused before anything starts, so nothing can
+    # reach libplum.
+    let (code, message) =
+      initModule(dir, cborMap((cbor"network", cborMap((cbor"nat", cbor"auto")))), ctx)
     check code == ord(ecInvalidParams)
     check message.contains("needs at least one network.bootstrap node")
     check ctx == nil
 
-    # Not a value of the schema: the kit refuses it before the module sees it.
-    let (code2, _) =
-      initModule(dir, cborMap((cbor"network", cborMap((cbor"nat", cbor"upnp")))), ctx)
-    check code2 == ord(ecInvalidParams)
-    check ctx == nil
+    # Not values of the schema: the kit refuses them before the module sees them.
+    for mode in ["upnp", "none"]:
+      let (code2, _) =
+        initModule(dir, cborMap((cbor"network", cborMap((cbor"nat", cbor(mode))))), ctx)
+      check code2 == ord(ecInvalidParams)
+      check ctx == nil
 
   test "a destroy right after init, and init again on the same state":
     let dir = freshDir("again")

@@ -5,8 +5,9 @@
 ; Every field is optional, and an absent field takes the module's default: the schema
 ; subset has no default control (INTERFACE §1.7), so the defaults are named constants in
 ; src/module/config.nim, and the README lists them. They are storage's own defaults at
-; the pinned commit, with one stated difference: `network.nat` is "none", with port
-; mapping off (the owner's F1), where storage's own default is "auto".
+; the pinned commit, with one stated difference: an absent `network.nat` is `extip` at
+; a default address, with no port mapping (the owner's F1), where storage's own default
+; is "auto".
 ;
 ; No floats (`nat_tuning.min_confidence_permille` stands for storage's 0.6), durations
 ; are `*_ms`, sizes are bytes. The only paths are `files.import_roots` and
@@ -48,17 +49,21 @@ storage.config_network = {
   ? listen_ip: tstr .size (1..64),
   ; 0 = any free port. Default 0.
   ? listen_port: uint16,
-  ; "none" (the default): no port-mapping request (UPnP, NAT-PMP or PCP) is ever sent;
-  ; reachability is still probed through peers. "auto" maps a port on the router when
-  ; AutoNAT finds the node unreachable. `extip` announces that address only. "none"
-  ; and "auto" need at least one `bootstrap` node.
-  ? nat: "none" / "auto" / storage.config_extip,
+  ; Absent (the default): `extip` at a default address, so no port-mapping request
+  ; (UPnP, NAT-PMP or PCP) is ever sent. The address is the listen address when it is
+  ; not a wildcard; else the interface address toward the first bootstrap address that
+  ; is an IP, or failing that the default route's; else 127.0.0.1. It is found at each
+  ; start, with no packet sent and no name looked up. Behind NAT such a node downloads
+  ; but cannot serve. "auto" maps a port on the router when AutoNAT finds the node
+  ; unreachable, and needs at least one `bootstrap` node. `extip` announces that
+  ; address only.
+  ? nat: "auto" / storage.config_extip,
   ? bootstrap: [* storage.config_spr],
   ; Default 160.
   ? max_peers: uint32,
   ; Default "Logos Storage".
   ? agent: tstr .size (1..64),
-  ; Each needs `nat` = `extip`. Default false.
+  ; Each needs `nat` = `extip`, set explicitly. Default false.
   ? autonat_server: bool,
   ? relay_server: bool,
   ? nat_tuning: storage.config_nat_tuning,

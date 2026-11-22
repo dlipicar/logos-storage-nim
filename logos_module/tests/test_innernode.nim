@@ -1,9 +1,10 @@
 ## The inner node without the kit (plan §3.4, §3.8, §4.1): the state directory, the
-## key, the two phases and the stop in §3.8's order, on loopback.
+## key, the start and the stop in §3.8's order, and the remedy for a failed start
+## (#208, G432), on loopback.
 ##
-## No run sends to the LAN's router: the nodes are `extip:127.0.0.1`, or `none` with a
-## loopback bootstrap peer. At `none` L3's guard returns before `initPlum`; the test
-## reads the mapper's `plumInitialized` afterwards to show it.
+## No run sends to the LAN's router: every node is `extip:127.0.0.1`. At `extip`
+## storage builds no AutoNAT client, so no port mapper and no libplum; a test checks
+## that no mapper exists.
 
 import std/[heapqueue, importutils, os, strutils]
 
@@ -13,10 +14,8 @@ import pkg/confutils
 import pkg/libp2p/crypto/crypto
 import pkg/questionable/results
 
-import pkg/storage/nat
 import pkg/storage/node
 import pkg/storage/utils/addrutils
-import pkg/storage/utils/natutils
 
 import ../src/module/innernode
 import ../src/module/logsink
@@ -96,7 +95,7 @@ suite "the state directory and the key":
     check res.isErr
     check "<state>/key" in res.error.msg
 
-suite "the inner node: two phases and the stop":
+suite "the inner node: the start and the stop":
   var seed: HelperPeer
 
   setupAll:
@@ -105,63 +104,67 @@ suite "the inner node: two phases and the stop":
   teardownAll:
     seed.stop()
 
-  test "a node without bootstrap nodes: both phases, then a stop that leaves nothing open":
+  test "a node without bootstrap nodes: the start, then a stop that leaves nothing open":
     let node = InnerNode.new(load(freshDir("alone"), @["--nat=extip:127.0.0.1"]))
-    check (await node.startListening()).isOk
+    check (await node.start()).isOk
     check node.listenPort != Port(0)
-    check node.networkPhase == NetworkPhase.notStarted
-
-    node.startNetworkPhase()
-    check eventually(node.networkPhase == NetworkPhase.succeeded, timeout = 10_000)
 
     let report = await node.stop()
     check report.hadServer
     check report.kadStopped
-    check report.networkJoined
-    check report.stopError == "" and report.closeError == ""
+    check report.stopError == "" and report.partsError == "" and report.closeError == ""
     check report.openAfter.len == 0
     check report.totalMs < 5_000
     check node.server.isNil
     check node.unclean == ""
     checkpoint "stop " & $report.stopMs & " ms, close " & $report.closeMs & " ms"
 
-  test "a node at nat none with a bootstrap peer: the table fills, libplum never starts":
-    privateAccess(NatPortMapper)
+  test "a node at extip with a bootstrap peer: the table fills, no port mapper exists":
     let node = InnerNode.new(
-      load(freshDir("none"), @["--nat=none", "--bootstrap-node=" & seed.spr])
+      load(
+        freshDir("extip-peer"),
+        @["--nat=extip:127.0.0.1", "--bootstrap-node=" & seed.spr],
+      )
     )
     check node.hasBootstrap
-    check (await node.startListening()).isOk
-    node.startNetworkPhase()
-    check eventually(node.networkPhase == NetworkPhase.succeeded, timeout = 10_000)
+    check (await node.start()).isOk
     check eventually(node.peerCount >= 1, timeout = 10_000)
 
-    let mapper = node.server.natMapper
-    check mapper.isSome
-    check mapper.get.natConfig.nat == NatStrategy.NatNone
-    check not mapper.get.plumInitialized
+    # No AutoNAT client at extip, so no mapper: nothing can reach libplum.
+    check node.server.natMapper.isNone
+    check node.server.autonatService.isNone
 
     let report = await node.stop()
     check report.kadStopped
-    check report.networkJoined
     check report.openAfter.len == 0
-    check not mapper.get.plumInitialized
     echo "  kad.stop with a live peer: stop total ",
       report.totalMs, " ms (stop ", report.stopMs, ", close ", report.closeMs, ")"
+
+  test "the default address is found again at each start":
+    # `natDefault`: the configuration's address (here a stale one) is replaced at the
+    # start by the one found then, the listen address at a concrete listen address.
+    let node = InnerNode.new(
+      load(freshDir("nat-default"), @["--nat=extip:10.9.9.9"]), natDefault = true
+    )
+    check (await node.start()).isOk
+    check node.server.config.nat.hasExtIp
+    check $node.server.config.nat.extIp == "127.0.0.1"
+    let report = await node.stop()
+    check report.openAfter.len == 0
 
   test "a new node over the same state directory keeps its peer id":
     let dir = freshDir("restart")
     let node = InnerNode.new(load(dir, @["--nat=extip:127.0.0.1"]))
-    check (await node.startListening()).isOk
+    check (await node.start()).isOk
     let peerId = node.server.node.switch.peerInfo.peerId
     discard await node.stop()
 
-    check (await node.startListening()).isOk
+    check (await node.start()).isOk
     check node.server.node.switch.peerInfo.peerId == peerId
     let report = await node.stop()
     check report.openAfter.len == 0
 
-  test "a listening phase that fails says why":
+  test "a start that fails says why, and stops what it started":
     let held = createStreamServer(initTAddress("127.0.0.1:0"))
     let port = held.localAddress.port
     let before = openCounters()
@@ -179,17 +182,19 @@ suite "the inner node: two phases and the stop":
         quitOnFailure = false,
       )
     )
-    let res = await node.startListening()
+    let res = await node.start()
     check res.isErr
-    check "could not start listening" in res.error.msg
+    check "could not start" in res.error.msg
     check node.server.isNil
-    # A failed listen whose close worked sets no mark: a later start may retry.
+    # A failed start whose parts' stop and close worked sets no mark: a later start
+    # may retry.
     check node.unclean == ""
     echo "  failed listen: ", res.error.msg
     check openCounters() == before
-    # L1's amendment (A): a failed `startListening` stops what it started, so the
-    # maintenance timer is not left armed over the closed store. Storage's own suite
-    # tests it at `--block-mi=1`; here, no timer due later than a minute is left.
+    # The remedy (#208, G432): storage's `start` armed maintenance's timer before the
+    # listen failed, and its `stop` does nothing then, so `stopParts` stops it. Without
+    # it the timer would tick over the closed store (Fable, storage-partial-start.md).
+    # Here, no timer due later than a minute is left.
     check liveTimers(1.minutes) == longBefore
     await held.closeWait()
 
@@ -198,6 +203,8 @@ suite "the inner node: two phases and the stop":
     check uncleanFrom(StopReport(stopError: "a")) == "stop: a"
     check uncleanFrom(StopReport(closeError: "b")) == "close: b"
     check uncleanFrom(StopReport(stopError: "a", closeError: "b")) == "stop: a; close: b"
+    check uncleanFrom(StopReport(stopError: "a", partsError: "p", closeError: "b")) ==
+      "stop: a; parts: p; close: b"
 
     # No test can make storage's stop or close fail without a fault seam in storage,
     # so the mark is set here as a failed close sets it.
@@ -206,12 +213,12 @@ suite "the inner node: two phases and the stop":
     let node = InnerNode.new(load(dir, @["--nat=extip:127.0.0.1"]))
     node.unclean = "close: the test's"
     for attempt in 1 .. 2:
-      let res = await node.startListening()
+      let res = await node.start()
       check res.isErr
       check res.error of UncleanStopError
       check "did not stop cleanly" in res.error.msg
       check node.server.isNil
-    # Refused before the listening phase's first step.
+    # Refused before the start's first step.
     check not fileExists(dir / KeyFileName)
 
   test "a Kademlia stop still running refuses a start until it ends":
@@ -220,12 +227,12 @@ suite "the inner node: two phases and the stop":
       InnerNode.new(load(freshDir("still-stopping"), @["--nat=extip:127.0.0.1"]))
     let pending = newFuture[void]("a Kademlia stop still running")
     node.kadStop = pending
-    let res = await node.startListening()
+    let res = await node.start()
     check res.isErr
     check res.error of StillStoppingError
     check node.unclean == ""
 
     pending.complete()
-    check (await node.startListening()).isOk
+    check (await node.start()).isOk
     let report = await node.stop()
     check report.openAfter.len == 0

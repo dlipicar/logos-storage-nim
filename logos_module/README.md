@@ -9,6 +9,54 @@ that install, and storage's `storage.nimble` and `nimble.lock` stay upstream's (
 
 This README is not complete yet: N-4.5 completes it (N-4 plan §1 item 11, §6). It states so far:
 
+## Start: a stalled bootstrap node and the startup deadline
+
+`_init` returns once storage's own `start` has, and `storage.start` after a `storage.stop` answers the
+same way. That `start` waits for its AutoNAT dials to the bootstrap nodes, made concurrently. A
+bootstrap node that accepts and never answers holds it for one dial timeout, about 60 s (measured by
+`tests/test_readiness`'s stalled-node case). With a startup deadline under about 65 s, a start against
+a stalled bootstrap node fails: the Runtime moves the instance to `error`. The Runtime's default
+`startup_deadline_ms` is 120 s. Readiness begins at `_init`'s return, and
+`fetch.network_phase_timeout_ms` bounds only the wait for evidence after it ([DECISIONS G136, G427]).
+L1, storage's start split in two, was dropped under the owner's rule (2026-11-22): the module wraps
+storage as it is.
+
+## NAT: the default address
+
+When `network.nat` is absent, it is `extip` at a default address. The module then never sends a
+port-mapping request (UPnP, NAT-PMP or PCP), and storage builds no port mapper. The inner node finds the
+address at each start, `_init` and every `storage.start` after a stop, in this order, each failure
+leading to the next ([DECISIONS G426]; `src/module/natdefault.nim`):
+1. the listen address, when it is not a wildcard;
+2. the local address toward the first bootstrap address that is an IP literal of the listen address's
+   family;
+3. with bootstrap nodes, the local address toward a documentation address of the listen family,
+   `192.0.2.1` (RFC 5737) or `2001:db8::1` (RFC 3849): the default route's interface;
+4. otherwise, or with no bootstrap node, 127.0.0.1.
+
+The local addresses come from a connected UDP socket, which sends no packet, and no name is ever looked
+up: a bootstrap address named by DNS is skipped. A step fails when there is no route, and step 3 also
+when the answer is a loopback or unspecified address. On IPv6, a link-local answer fails too.
+
+With no external address, the node announces its interface address. Behind NAT, such a node
+downloads but cannot serve: no peer can reach it. A node that started with no network announces
+127.0.0.1 until its next start. A node that must serve sets `network.nat` to
+`{extip: <its external address>}`, or to `auto`, which maps a port on the router when AutoNAT finds
+the node unreachable. `auto` needs a bootstrap node, and `autonat_server` and `relay_server` need an
+explicit `extip`.
+
+## Bumping storage
+
+At each bump of the storage pin, re-read storage's `start` and `stop` (`storage/storage.nim`).
+Storage's `stop` does nothing after a `start` that failed, and a `stop` that fails can skip the rest.
+Either way, `close` would shut the stores under maintenance's armed timer, and its next tick crashes
+the process (upstream draft #208). So after either failure the module stops storage's parts itself
+(`stopParts` in `src/module/innernode.nim`): maintenance first, each stop guarded on its own, and the
+switch's stop raced against 5 s ([DECISIONS G432]). It reads two private fields, `maintenance` and
+`mixTransport`, through `privateAccess`. A rename fails the module's build, but a new part, or a new
+order of start or stop, would not, so it needs this reading. `tests/test_innernode`'s failed-start
+case shows the remedy.
+
 ## Readiness: the limit for a vanished host
 
 A peer whose machine vanishes sends no close. Its connection stays open until libp2p's five-minute

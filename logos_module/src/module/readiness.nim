@@ -7,10 +7,10 @@
 ##
 ## | State | When |
 ## |---|---|
-## | `starting` | from `_init`'s return until the network phase succeeds with evidence |
-## | `ready` | the network phase has ended and, with bootstrap nodes, there is evidence. With none: once the network phase ends |
+## | `starting` | from `_init`'s return, which comes after storage's whole `start`, until there is evidence |
+## | `ready` | with bootstrap nodes, there is evidence. With none: at the first tick |
 ## | stays `ready` | while a peer is connected; when none is, the poll probes at once, then every `probeEvery` |
-## | `offline` | with bootstrap nodes: no connected peer and no probe answered for `offlineAfter`. Any node: `networkPhaseTimeout` passes in `starting`, the network phase fails, or the inner node is stopped |
+## | `offline` | with bootstrap nodes: no connected peer and no probe answered for `offlineAfter`, or `networkPhaseTimeout` passes in `starting`. Any node: the inner node is stopped |
 ## | back to `ready` | a probe is answered, not a bare connection; the poll probes every `offlineProbeEvery` while `offline` |
 ##
 ## **The probe** is Kademlia's `lookupCheck`: a FIND_NODE for the peer's own key, under
@@ -52,7 +52,10 @@ type
   ReadinessRules* = object
     hasBootstrap*: bool
     offlineAfter*: Duration ## `fetch.offline_after_ms`
-    networkPhaseTimeout*: Duration ## `fetch.network_phase_timeout_ms`
+    networkPhaseTimeout*: Duration
+      ## `fetch.network_phase_timeout_ms`: how long `starting` waits for evidence after
+      ## `_init`'s return. Storage's `start` has no network phase of its own to time
+      ## (L1 dropped, 2026-11-22); the key keeps its name.
 
   ReadinessCadence* = object
     ## How often the poll looks and probes. All [IMPL] (G427 leaves them to N-4).
@@ -64,10 +67,9 @@ type
     offlineProbeEvery*: Duration ## between rounds while `offline`
 
   ReadinessInputs* = object
-    networkPhase*: NetworkPhase
     connected*: bool ## a connected peer counts as evidence now
     answered*: bool ## a probe was answered since the last step
-    sinceStart*: Duration ## since the poll began, at the listening phase's end
+    sinceStart*: Duration ## since the poll began, at the start's end
     sinceEvidence*: Duration
       ## since the last evidence, or since the poll began if there was none
 
@@ -95,13 +97,9 @@ const DefaultCadence* = ReadinessCadence(
 
 func next*(state: Readiness, i: ReadinessInputs, r: ReadinessRules): Readiness =
   ## One step. The poll's stop sets `offline` itself.
-  if i.networkPhase == NetworkPhase.failed:
-    return Readiness.offline
-  let ended = i.networkPhase == NetworkPhase.succeeded
-
   case state
   of Readiness.starting:
-    if ended and (not r.hasBootstrap or i.connected or i.answered):
+    if not r.hasBootstrap or i.connected or i.answered:
       Readiness.ready
     elif i.sinceStart >= r.networkPhaseTimeout:
       Readiness.offline
@@ -117,10 +115,7 @@ func next*(state: Readiness, i: ReadinessInputs, r: ReadinessRules): Readiness =
   of Readiness.offline:
     # A bare connection is not enough to come back: a peer that accepts and resets
     # would flip the state on each attempt.
-    if ended and (not r.hasBootstrap or i.answered):
-      Readiness.ready
-    else:
-      Readiness.offline
+    if not r.hasBootstrap or i.answered: Readiness.ready else: Readiness.offline
 
 proc new*(
     T: type ReadinessPoll,
@@ -169,7 +164,6 @@ proc step(p: ReadinessPoll, now: Moment, connected: bool) =
   p.set(
     p.state.next(
       ReadinessInputs(
-        networkPhase: p.node.networkPhase,
         connected: connected,
         answered: answered,
         sinceStart: now - p.began,
@@ -220,7 +214,7 @@ proc probeIfDue(p: ReadinessPoll, now: Moment, connected: bool) =
     # When the last counted peer goes, the first round comes at once.
     p.nextProbe = now
     return
-  if not p.rules.hasBootstrap or p.node.networkPhase != NetworkPhase.succeeded:
+  if not p.rules.hasBootstrap:
     return
   if not p.round.isNil and not p.round.finished:
     return
@@ -250,7 +244,7 @@ proc run(p: ReadinessPoll) {.async: (raises: [CancelledError]).} =
     await sleepAsync(p.cadence.tick)
 
 proc start*(p: ReadinessPoll) =
-  ## At the listening phase's end, with the network phase started.
+  ## At the start's end.
   doAssert p.loop.isNil
   p.began = Moment.now()
   p.lastEvidence = p.began

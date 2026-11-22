@@ -6,8 +6,10 @@
 ## Every configuration field is optional, and an absent one takes the default named
 ## below: the schema subset has no default control (INTERFACE §1.7). The defaults are
 ## storage's own at the pinned commit, and `test_module_config` checks them against
-## `StorageConf.load`'s, with one stated difference: `network.nat` is `none`, port
-## mapping off (the owner's F1), where storage's default is `auto`.
+## `StorageConf.load`'s, with one stated difference: `network.nat` is `extip` at a
+## default address (`natdefault.nim`), so no port mapping (the owner's F1), where
+## storage's default is `auto`. The address in `conf` is the one found when the
+## configuration is read; the inner node finds it again at each start (`natDefault`).
 ##
 ## The `StorageConf` fields the module does not take (`ExcludedFields`, plan §3.3's
 ## table) are set here: no configuration file, the module's state directory as the data
@@ -30,13 +32,11 @@ from pkg/storage/utils/mixidentity import loadRelayPubInfoTableFromJson
 
 import ../../generated/storage_module_configuration_types
 import ./logsink
+import ./natdefault
 
-export conf, logsink
+export conf, logsink, natdefault
 
 const
-  DefaultNat* = NatConfig(hasExtIp: false, nat: NatStrategy.NatNone)
-    ## The owner's F1: no port-mapping request unless `network.nat` is `auto`. Storage's
-    ## own default is `auto`.
   DefaultLogLevel* = "info"
   DefaultLogFormat* = LogSinkFormat.Text
   DefaultListenIp* = "0.0.0.0"
@@ -99,6 +99,9 @@ type
 
   ModuleSettings* = object
     conf*: StorageConf
+    natDefault*: bool
+      ## `network.nat` was absent: `conf.nat` is `extip` at the default address, which
+      ## the inner node finds again at each start (`natdefault.nim`)
     logLevel*: string
       ## storage's `--log-level` form: a level, then `;level:topic` directives
       ## (chronicles' `parseTopicDirectives` reads the level first)
@@ -155,14 +158,6 @@ proc mixPoolJson(relays: seq[StorageConfigMixRelay]): string =
   pool["relays"] = entries
   $pool
 
-func natText(nat: NatConfig): string =
-  if nat.hasExtIp:
-    "{extip: " & $nat.extIp & "}"
-  else:
-    case nat.nat
-    of NatStrategy.NatAuto: "\"auto\""
-    of NatStrategy.NatNone: "\"none\""
-
 proc fromConfiguration*(
     T: type ModuleSettings, config: StorageConfiguration, stateDir: string
 ): ?!ModuleSettings =
@@ -195,12 +190,19 @@ proc fromConfiguration*(
       of StorageConfigLogFormatChoiceKind.None: LogSinkFormat.None
 
   # network
-  var nat = DefaultNat
-  if network.nat.isSome:
+  let
+    listenIp = ?parseIp(network.listen_ip.get(DefaultListenIp), "network.listen_ip")
+    bootstrap = ?parseSprs(network.bootstrap.get(@[]), "network.bootstrap")
+    autonatServer = network.autonat_server.get(DefaultAutonatServer)
+    relayServer = network.relay_server.get(DefaultRelayServer)
+  var
+    nat: NatConfig
+    explicitExtIp = false
+  if network.nat.isNone:
+    nat = NatConfig(hasExtIp: true, extIp: defaultExtIp(listenIp, bootstrap))
+  else:
     let choice = network.nat.get()
     case choice.kind
-    of StorageConfigNetworkNatChoiceKind.None:
-      nat = NatConfig(hasExtIp: false, nat: NatStrategy.NatNone)
     of StorageConfigNetworkNatChoiceKind.Auto:
       nat = NatConfig(hasExtIp: false, nat: NatStrategy.NatAuto)
     of StorageConfigNetworkNatChoiceKind.storage_Config_extip:
@@ -208,21 +210,18 @@ proc fromConfiguration*(
         hasExtIp: true,
         extIp: ?parseIp(choice.arm_storage_Config_extip.extip, "network.nat.extip"),
       )
-  let
-    listenIp = ?parseIp(network.listen_ip.get(DefaultListenIp), "network.listen_ip")
-    bootstrap = ?parseSprs(network.bootstrap.get(@[]), "network.bootstrap")
-    autonatServer = network.autonat_server.get(DefaultAutonatServer)
-    relayServer = network.relay_server.get(DefaultRelayServer)
+      explicitExtIp = true
   if not nat.hasExtIp and bootstrap.len == 0:
     # N1: before storage's own refusal, which names its CLI flags.
     return failure(
-      "network.nat " & natText(nat) & (if network.nat.isNone: " (the default)" else: "") &
-        " needs at least one network.bootstrap node; a node without bootstrap nodes " &
-        "sets network.nat to {extip: <its external address>}"
+      "network.nat \"auto\" needs at least one network.bootstrap node; a node " &
+        "without bootstrap nodes leaves network.nat unset or sets it to " &
+        "{extip: <its external address>}"
     )
-  if autonatServer and not nat.hasExtIp:
+  # [IMPL] A server role needs the operator's own address, not the default one.
+  if autonatServer and not explicitExtIp:
     return failure("network.autonat_server needs network.nat {extip: <address>}")
-  if relayServer and not nat.hasExtIp:
+  if relayServer and not explicitExtIp:
     return failure("network.relay_server needs network.nat {extip: <address>}")
   let minConfidence =
     tuning.min_confidence_permille.get(DefaultNatMinConfidencePermille)
@@ -349,6 +348,7 @@ proc fromConfiguration*(
 
   success ModuleSettings(
     conf: conf,
+    natDefault: network.nat.isNone,
     logLevel: logLevel,
     logFormat: logFormat,
     fetch: fetchSettings,

@@ -1,12 +1,13 @@
 ## storage_module's configuration (plan §3.3, §7.1): every `StorageConf` field is either
 ## taken from the configuration or excluded; an empty configuration gives storage's own
-## defaults except `network.nat`, which is `none` (the owner's F1); no REST server is
-## built; N1's refusal and the others are in the module's words; the schema takes no
-## NAT mode but `none`, `auto` and `{extip}`.
+## defaults except `network.nat`, which is `extip` at a default address (the owner's
+## F1), found in its order; no REST server is built; N1's refusal and the others are in
+## the module's words; the schema takes no NAT mode but `auto` and `{extip}`.
 ##
-## By reading only: nothing is started, so no run can send to the LAN's router.
+## By reading only: nothing is started, so no run can send to the LAN's router. The
+## default address connects UDP sockets, which sends no packet.
 
-import std/[json, options, os, strutils]
+import std/[json, net, options, os, sequtils, strutils]
 
 import pkg/unittest2
 import pkg/chronos
@@ -41,14 +42,34 @@ const
       "03907bc5a41bec7c5ba11f8dfe6c7f779328d2d5bb48c9a978a11e09f3fbf61b3e",
   )
 
-proc newSpr(port: int): string =
-  ## A signed peer record at a loopback address, as text.
+proc newSprAt(addresses: seq[string]): string =
+  ## A signed peer record at these addresses, as text.
   let
     key = PrivateKey.random(Rng.instance().libp2pRng).tryGet()
     peerId = PeerId.init(key).tryGet()
-    address = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).tryGet()
-    record = SignedPeerRecord.init(key, PeerRecord.init(peerId, @[address])).tryGet()
+    record = SignedPeerRecord
+      .init(
+        key, PeerRecord.init(peerId, addresses.mapIt(MultiAddress.init(it).tryGet()))
+      )
+      .tryGet()
   SprPrefix & Base64Url.encode(record.encode())
+
+proc newSpr(port: int): string =
+  ## A signed peer record at a loopback address, as text.
+  newSprAt(@["/ip4/127.0.0.1/tcp/" & $port])
+
+proc records(texts: seq[string]): seq[SignedPeerRecord] =
+  texts.mapIt(SignedPeerRecord.parse(it).tryGet())
+
+proc routeOrLoopback(): IpAddress =
+  ## What the default address falls back to with no usable bootstrap address: the
+  ## interface toward the documentation address, or 127.0.0.1 on a machine with no
+  ## default route.
+  let local = routeFrom(routeKey(IpAddressFamily.IPv4))
+  if local.isSome and not local.get.isWildcard and local.get.address_v4[0] != 127:
+    local.get
+  else:
+    parseIpAddress("127.0.0.1")
 
 proc stateDir(name: string): string =
   getTempDir() / "n4-config" / name
@@ -109,20 +130,23 @@ suite "storage_module configuration":
     for name in ExcludedFields:
       check name in names
 
-  test "an empty configuration gives storage's defaults, but nat none":
+  test "an empty configuration gives storage's defaults, but nat extip":
     let
       seed = newSpr(4100)
       dir = stateDir("defaults")
       ours = settings(withBootstrap(seed), "defaults").tryGet()
-      storageNone = StorageConf.load(
-        cmdLine = @["--data-dir=" & dir, "--bootstrap-node=" & seed, "--nat=none"],
+      # The seed is on loopback, so the default address is the loopback interface's.
+      storageExtip = StorageConf.load(
+        cmdLine =
+          @["--data-dir=" & dir, "--bootstrap-node=" & seed, "--nat=extip:127.0.0.1"],
         quitOnFailure = false,
       )
       storageDefault = StorageConf.load(
         cmdLine = @["--data-dir=" & dir, "--bootstrap-node=" & seed],
         quitOnFailure = false,
       )
-    check differences(ours.conf, storageNone).len == 0
+    check ours.conf.nat.hasExtIp
+    check differences(ours.conf, storageExtip).len == 0
     check differences(ours.conf, storageDefault) == @["nat"]
     check storageDefault.nat.nat == NatStrategy.NatAuto
 
@@ -141,22 +165,69 @@ suite "storage_module configuration":
     check ours.importRoots.len == 0
     check ours.exportRoots.len == 0
 
-  test "nat none by default, no REST server, the module's state directory":
-    let ours = settings(withBootstrap(newSpr(4101)), "none").tryGet()
-    check not ours.conf.nat.hasExtIp
-    check ours.conf.nat.nat == NatStrategy.NatNone
+  test "the default address, in its order":
+    let
+      wildcard = parseIpAddress("0.0.0.0")
+      loopbackSeed = newSpr(4108)
+    # 1. A listen address that is not a wildcard, before any bootstrap node.
+    check defaultExtIp(parseIpAddress("10.1.2.3"), records(@[loopbackSeed])) ==
+      parseIpAddress("10.1.2.3")
+    # 2. The interface toward the first IP address of the listen address's family:
+    # the IPv6 one and the DNS one are skipped, and the name is never looked up.
+    let mixed = newSprAt(
+      @["/dns4/seed.invalid/tcp/4109", "/ip6/::1/tcp/4109", "/ip4/127.0.0.1/tcp/4109"]
+    )
+    check defaultExtIp(wildcard, records(@[mixed])) == parseIpAddress("127.0.0.1")
+    check defaultExtIp(parseIpAddress("::"), records(@[mixed])) == parseIpAddress("::1")
+    # 3. Bootstrap nodes without an IP address: the default route's interface, found
+    # toward a documentation address.
+    let dnsOnly = newSprAt(@["/dns4/seed.invalid/tcp/4110"])
+    check defaultExtIp(wildcard, records(@[dnsOnly])) == routeOrLoopback()
+    check $routeKey(IpAddressFamily.IPv4) == RouteKeyV4
+    check $routeKey(IpAddressFamily.IPv6) == RouteKeyV6
+    # Fable's check: the documentation address takes the same route as
+    # `getPrimaryIPAddr`'s own default, 8.8.8.8. Neither sends a packet. A machine
+    # with no default route (an offline sandbox) has neither.
+    let
+      viaKey = routeFrom(routeKey(IpAddressFamily.IPv4))
+      viaDefault = routeFrom(parseIpAddress("8.8.8.8"))
+    echo "  default route's interface: toward ",
+      RouteKeyV4, " ", $viaKey, ", toward 8.8.8.8 ", $viaDefault
+    check viaKey.isSome == viaDefault.isSome
+    if viaKey.isSome and viaDefault.isSome:
+      check viaKey.get == viaDefault.get
+    # 4. No bootstrap node: loopback.
+    check defaultExtIp(wildcard, @[]) == parseIpAddress("127.0.0.1")
+
+    # Through the configuration: absent `nat` is extip at that address.
+    let viaListen = settings(
+        StorageConfiguration(
+          network: Opt.some(
+            StorageConfigNetwork(
+              listen_ip: Opt.some("127.0.0.1"), bootstrap: Opt.some(@[dnsOnly])
+            )
+          )
+        )
+      )
+      .tryGet()
+    check viaListen.conf.nat.hasExtIp
+    check $viaListen.conf.nat.extIp == "127.0.0.1"
+
+  test "no REST server, the module's state directory":
+    let ours = settings(withBootstrap(newSpr(4101)), "plain").tryGet()
     check ours.conf.apiBindAddress.isNone
     check not ours.conf.metricsEnabled
     check ours.conf.configFile.isNone
     check ours.conf.logFile.isNone
-    check string(ours.conf.dataDir) == stateDir("none")
+    check string(ours.conf.dataDir) == stateDir("plain")
     check ours.conf.netPrivKeyFile == "key"
     check ours.conf.mixPool == ""
 
-  test "N1: none and auto without a bootstrap node are refused in the module's words":
-    check refusal(StorageConfiguration()) ==
-      "network.nat \"none\" (the default) needs at least one network.bootstrap node; " &
-      "a node without bootstrap nodes sets network.nat to {extip: <its external address>}"
+  test "N1: auto without a bootstrap node is refused in the module's words":
+    # The default needs none: with no bootstrap node it is extip at loopback.
+    let empty = settings(StorageConfiguration()).tryGet()
+    check empty.conf.nat.hasExtIp
+    check $empty.conf.nat.extIp == "127.0.0.1"
     let auto = StorageConfiguration(
       network: Opt.some(
         StorageConfigNetwork(
@@ -166,7 +237,10 @@ suite "storage_module configuration":
         )
       )
     )
-    check refusal(auto).startsWith("network.nat \"auto\" needs at least one")
+    check refusal(auto) ==
+      "network.nat \"auto\" needs at least one network.bootstrap node; a node " &
+      "without bootstrap nodes leaves network.nat unset or sets it to " &
+      "{extip: <its external address>}"
     let extip = StorageConfiguration(
       network: Opt.some(
         StorageConfigNetwork(
@@ -183,16 +257,16 @@ suite "storage_module configuration":
     check alone.conf.nat.hasExtIp
     check $alone.conf.nat.extIp == "127.0.0.1"
 
-  test "the schema takes none, auto and extip, and refuses upnp":
+  test "the schema takes auto and extip, and refuses none and upnp":
     let schema = loadSchema(ConfigurationCddl, NoDocuments, NoDocuments)
     proc withNat(nat: CborValue): CborValue =
       cborMap((cbor"network", cborMap((cbor"nat", nat))))
 
+    check schema.check(Root, withNat(cbor"none")).isErr
     check schema.check(Root, withNat(cbor"upnp")).isErr
     check schema.check(Root, withNat(cbor"pcp")).isErr
     check schema.check(Root, withNat(cbor"extip:127.0.0.1")).isErr
     for (value, kind) in [
-      (cbor"none", StorageConfigNetworkNatChoiceKind.None),
       (cbor"auto", StorageConfigNetworkNatChoiceKind.Auto),
       (
         cborMap((cbor"extip", cbor"127.0.0.1")),
@@ -235,7 +309,8 @@ suite "storage_module configuration":
             nat: Opt.some(
               StorageConfigNetworkNatChoice(
                 kind: StorageConfigNetworkNatChoiceKind.storage_Config_extip,
-                arm_storage_Config_extip: StorageConfigExtip(extip: "127.0.0.1"),
+                # Not the default address, which is 127.0.0.1 here.
+                arm_storage_Config_extip: StorageConfigExtip(extip: "10.0.0.7"),
               )
             ),
             bootstrap: Opt.some(seeds),
@@ -323,6 +398,8 @@ suite "storage_module configuration":
     check c.logFormat == LogKind.Json
     check $c.listenIp == "127.0.0.1"
     check c.listenPort == Port(4321)
+    check c.nat.hasExtIp and $c.nat.extIp == "10.0.0.7"
+    check not ours.natDefault and empty.natDefault
     check c.bootstrapNodes.len == 2
     check c.maxPeers == 50
     check c.agentString == "test agent"
