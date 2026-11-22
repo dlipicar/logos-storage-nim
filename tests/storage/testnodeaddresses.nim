@@ -145,13 +145,6 @@ suite "StorageServer - the two halves of start":
     await peer.stop()
 
   test "start after startListening completes the start":
-    # What it shows: `start` after `startListening` returns, the node is then
-    # connected to its bootstrap peer, and `stop` and `close` follow. What it
-    # does not show: that `startNetwork`'s AutoNAT server dial made that
-    # connection. Kademlia's bootstrap, which `switch.start` launches in the
-    # background during `startListening`, can make the same connection, and an
-    # extip node has no AutoNAT client to check instead. The nat auto test
-    # above shows that `startListening` leaves AutoNAT unstarted.
     let peer = newYamuxPeer()
     await peer.start()
 
