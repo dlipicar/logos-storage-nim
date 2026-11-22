@@ -69,6 +69,30 @@ func clip(detail: string): string =
   else:
     detail[0 ..< MaxDetail - 3] & "..."
 
+const
+  UntaggedVersion* = "untagged build"
+    ## storage's own text for a build whose tree has no tag (`conf.nim`, getStorageVersion).
+  UnknownRevision* = "unknown"
+  MaxVersionText = 64 ## storage.library_version_response: `tstr .size (1..64)`
+
+func versionText*(value: string): string =
+  ## [IMPL] storage's version as library_version answers it. Storage takes it from
+  ## `staticExec("git describe …")`, which returns git's error text too: a tree with no
+  ## git history (an archive, a Nix source) or no tag gives "fatal: …", which is no
+  ## version. Anything that is not a tag (empty, over 64 characters, with whitespace, or
+  ## git's "fatal:") answers "untagged build", storage's own words for a build with no tag.
+  let v = value.strip
+  if v == UntaggedVersion or (
+    v.len in 1 .. MaxVersionText and not v.startsWith("fatal:") and
+    not v.contains(Whitespace)
+  ): v else: UntaggedVersion
+
+func revisionText*(value: string): string =
+  ## [IMPL] storage's revision as library_version answers it: a hexadecimal commit from
+  ## `staticExec("git rev-parse --short HEAD")`, or "unknown" when git gave none.
+  let v = value.strip
+  if v.len in 4 .. 40 and v.allCharsInSet(HexDigits): v else: UnknownRevision
+
 func storageFailure(code: StorageFailureCodeKind, detail: string): StorageFailure =
   StorageFailure(
     code: StorageFailureCode(kind: code),
@@ -355,7 +379,7 @@ proc library_version(
     StorageLibraryVersionResponse(
       kind: StorageLibraryVersionResponseKind.Map_revision_version,
       arm_Map_revision_version: StorageLibraryVersionResponseARMapRevisionVersionMap(
-        version: clip(storageVersion), revision: clip(storageRevision)
+        version: versionText(storageVersion), revision: revisionText(storageRevision)
       ),
     )
   )

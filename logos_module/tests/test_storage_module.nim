@@ -15,8 +15,25 @@ import std/[monotimes, os, strutils, times]
 
 import pkg/unittest2
 
+from pkg/storage/conf import storageVersion, storageRevision
+
 import ../src/storage_module
 import ./helpers/kitcalls
+
+suite "library_version's texts":
+  test "a build without git history answers within the contract":
+    # staticExec returns git's error text: a tree with no .git, or no tag.
+    let notRepo = "fatal: not a git repository (or any of the parent directories): .git"
+    check versionText(notRepo) == UntaggedVersion
+    check versionText("fatal: No names found, cannot describe anything.") ==
+      UntaggedVersion
+    check versionText("") == UntaggedVersion
+    check versionText(UntaggedVersion) == UntaggedVersion
+    check versionText("v0.5.3") == "v0.5.3"
+    check versionText("v" & "1".repeat(64)) == UntaggedVersion
+    check revisionText(notRepo) == UnknownRevision
+    check revisionText("") == UnknownRevision
+    check revisionText("863530d9") == "863530d9"
 
 suite "storage_module through its C symbols":
   test "init, the node's methods, stop, start and destroy":
@@ -44,6 +61,8 @@ suite "storage_module through its C symbols":
     )
     check lv.kind == StorageLibraryVersionResponseKind.Map_revision_version
     check lv.arm_Map_revision_version.version.len > 0
+    check lv.arm_Map_revision_version.version == versionText(storageVersion)
+    check lv.arm_Map_revision_version.revision == revisionText(storageRevision)
     let mv = callOk[StorageModuleVersionResponse](
       ctx, "module_version", request(StorageModuleVersionRequest())
     )
