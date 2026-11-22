@@ -1,9 +1,11 @@
 ## A plain `StorageServer` on a thread of its own, for the module's tests: one
 ## `StorageServer` per thread (plan §3.2, S4). By default it is a seeder,
 ## `extip:127.0.0.1` with no bootstrap node (plan §7.1). Its SPR comes back over a
-## channel; `stop` ends it. It starts no port mapping: `extip` never maps.
+## channel; `stop` ends it. It starts no port mapping: `extip` never maps. With a key
+## and a port, a new peer can stand in for one that stopped (§7.1's "a new seeder at
+## the same address": the bootstrap SPR names the peer's id as well as its address).
 
-import std/[os, strutils]
+import std/[net, os, strutils]
 
 import pkg/chronos
 import pkg/chronos/threadsync
@@ -22,6 +24,7 @@ type
   PeerArgs = object
     dataDir: string
     args: seq[string]
+    key: seq[byte] ## empty: a random key
     sprs: ptr Channel[string]
     stopSignal: ThreadSignalPtr
 
@@ -40,8 +43,12 @@ proc peerMain(a: PeerArgs) {.thread.} =
       let conf = StorageConf.load(
         cmdLine = @["--data-dir=" & a.dataDir] & a.args, quitOnFailure = false
       )
-      server =
-        StorageServer.new(conf, PrivateKey.random(Rng.instance().libp2pRng).tryGet())
+      let key =
+        if a.key.len > 0:
+          PrivateKey.init(a.key).tryGet()
+        else:
+          PrivateKey.random(Rng.instance().libp2pRng).tryGet()
+      server = StorageServer.new(conf, key)
       await server.start()
       a.sprs[].send(server.node.switch.peerInfo.toSpr().tryGet())
     except CatchableError as exc:
@@ -54,7 +61,19 @@ proc peerMain(a: PeerArgs) {.thread.} =
 
   waitFor run()
 
-proc startPeer*(dataDir: string, args: seq[string]): HelperPeer =
+proc newPeerKey*(): seq[byte] =
+  ## A key for `startPeer`, to start a peer with the same id again.
+  PrivateKey.random(Rng.instance().libp2pRng).tryGet().getBytes().tryGet()
+
+proc freePort*(): int =
+  ## A loopback TCP port that was free a moment ago.
+  let socket = newSocket()
+  defer:
+    socket.close()
+  socket.bindAddr(net.Port(0), "127.0.0.1")
+  int(socket.getLocalAddr()[1])
+
+proc startPeer*(dataDir: string, args: seq[string], key: seq[byte] = @[]): HelperPeer =
   ## A peer with `args` as storage's command-line options, `--data-dir` aside.
   result = HelperPeer()
   result.sprs = cast[ptr Channel[string]](allocShared0(sizeof(Channel[string])))
@@ -64,7 +83,11 @@ proc startPeer*(dataDir: string, args: seq[string]): HelperPeer =
     result.thread,
     peerMain,
     PeerArgs(
-      dataDir: dataDir, args: args, sprs: result.sprs, stopSignal: result.stopSignal
+      dataDir: dataDir,
+      args: args,
+      key: key,
+      sprs: result.sprs,
+      stopSignal: result.stopSignal,
     ),
   )
   let reply = result.sprs[].recv()
@@ -74,10 +97,11 @@ proc startPeer*(dataDir: string, args: seq[string]): HelperPeer =
     joinThread(result.thread)
     raise newException(CatchableError, "helper peer: " & reply)
 
-proc startSeeder*(dataDir: string, port: int): HelperPeer =
+proc startSeeder*(dataDir: string, port: int, key: seq[byte] = @[]): HelperPeer =
   startPeer(
     dataDir,
     @["--nat=extip:127.0.0.1", "--listen-ip=127.0.0.1", "--listen-port=" & $port],
+    key,
   )
 
 proc stop*(p: HelperPeer) =

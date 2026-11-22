@@ -135,8 +135,8 @@ storage.config_fetch = {
   ? read_timeout_ms: uint32,
   ; An unclaimed background download with no read waiting ends after this [30000].
   ? download_idle_ms: uint32,
-  ; With bootstrap nodes: `ready` becomes `offline` after the routing table has been
-  ; empty this long [30000].
+  ; With bootstrap nodes: `ready` becomes `offline` after no peer has been connected
+  ; and no probe of a routing-table peer answered for this long [30000] (G427).
   ? offline_after_ms: uint32,
   ; `starting` becomes `offline` after this long [120000].
   ? network_phase_timeout_ms: uint32,
