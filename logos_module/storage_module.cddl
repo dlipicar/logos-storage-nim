@@ -1,0 +1,399 @@
+; -- metadata --
+_module = "storage_module"
+_implements = [
+  h'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429',
+]
+
+; storage_module: the Logos Storage node (logos-storage-nim) as a confined kit module
+; (plan §3.6; DECISIONS G425, D20 (c), G97, G100). It also implements
+; `lcn.storage_fetch` (sdk/docs/STORAGE-FETCH.md; G428): `_implements` names that
+; contract's root, as the SDK's fake provider does, and acceptance fails when the root
+; changes and this literal does not.
+;
+; Shapes: every response is `{ <result> } / { failure: storage.failure }`. Each method
+; lists the codes it can give, besides `not-started` (the node is stopped: every method
+; that needs it, G97) and `failed` (anything else, with a detail).
+;
+; Long operations (G100): one Request and its delayed final Response, under
+; `_MODULE_async_api`. Their progress is sent as invocation-scoped events to the
+; caller's subscription alone, at most once per percent and ten per second. The caller
+; subscribes before the call; a cancelled call cancels the operation. A file upload or
+; download stopped part way leaves no manifest; its blocks expire by TTL.
+;
+; Sessions (chunked transfers) are bound to the caller's identity (`inv.caller()`):
+; another caller gets `session-unknown`, as for an id that does not exist; a caller
+; with no module-instance view gets `invalid-argument`, "sessions need a module caller".
+; Ids are 128-bit random, as hex. At most 16 per caller and 256 in all, ended after 10
+; minutes idle and with the node.
+;
+; Paths (plan §3.7, G429, G99) are in this module's own namespace, never the caller's:
+; absolute, without `..`, inside `files.import_roots` (uploads) or `files.export_roots`
+; (downloads), compared after resolving symbolic links. Both are empty by default.
+;
+; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,
+; `toggle_private_queries`, `set_advertise`, `remove`, `data_dir`) are ordinary methods;
+; the node's policy grants them, by method, to the orchestrator and the operator only.
+
+; -- common types --
+
+storage.failure = {
+  code: storage.failure_code,
+  ? detail: tstr .size (1..256),
+}
+
+storage.failure_code =
+  "not-started" / "stopping" / "still-stopping" / "unclean-stop" / "invalid-cid" /
+  "not-found" /
+  "invalid-argument" / "session-unknown" / "session-limit" / "invalid-path" /
+  "path-not-permitted" / "path-unavailable" / "quota-exceeded" / "mix-not-configured" /
+  "fetch-running" / "timed-out" / "unavailable" / "failed"
+
+; A CID as text, checked by decoding. `lcn.storage_fetch`'s locator is the only binary
+; form.
+storage.cid = tstr .size (1..128)
+
+; A session id: 128 bits as hex.
+storage.session = tstr .size 32
+
+storage.libp2p_peer_id = tstr .size (1..128)
+
+storage.multiaddr = tstr .size (1..256)
+
+storage.readiness = "starting" / "ready" / "offline"
+
+storage.log_level = "trace" / "debug" / "info" / "notice" / "warn" / "error" / "fatal"
+
+; -- the node --
+
+; Undoes `storage.stop`: on a running node it answers at once; after a stop it builds
+; a new node from the instance's configuration and answers once it listens. Delayed.
+; Codes: `still-stopping` (the previous node's Kademlia stop has not ended; retry);
+; `unclean-stop` (the previous node's stop or close failed; never cleared: the module
+; reports the failure, and the instance is released and realized again).
+storage.start_request = {}
+
+storage.start_response = { readiness: storage.readiness } / { failure: storage.failure }
+
+; The declared preparation method (plan §3.8). New transfers answer `stopping`; running
+; file transfers and sessions with a call in flight get `drain_ms` (default 30000, at
+; most 600000) to finish; the rest are cancelled. Then the node stops. Delayed.
+; `discovery_stopped` is false when Kademlia's stop had not ended 5 s after the stop
+; began. Codes: `invalid-argument`.
+storage.stop_request = {
+  ? drain_ms: uint32,
+}
+
+storage.stop_response =
+  { drained: uint32, cancelled: uint32, discovery_stopped: bool } /
+  { failure: storage.failure }
+
+storage.status_request = {}
+
+storage.status_response =
+  { node: "running" / "stopping" / "stopped", readiness: storage.readiness, peers: uint32 } /
+  { failure: storage.failure }
+
+storage.library_version_request = {}
+
+storage.library_version_response =
+  { version: tstr .size (1..64), revision: tstr .size (1..64) } /
+  { failure: storage.failure }
+
+storage.module_version_request = {}
+
+storage.module_version_response =
+  { version: tstr .size (1..64) } /
+  { failure: storage.failure }
+
+; A host path in this module's namespace (plan §3.7). Granted to the operator only.
+storage.data_dir_request = {}
+
+storage.data_dir_response = { path: tstr .size (1..4096) } / { failure: storage.failure }
+
+storage.peer_id_request = {}
+
+storage.peer_id_response = { peer_id: storage.libp2p_peer_id } / { failure: storage.failure }
+
+storage.spr_request = {}
+
+storage.spr_response = { spr: tstr .size (1..2048) } / { failure: storage.failure }
+
+storage.routing_peer = {
+  peer_id: storage.libp2p_peer_id,
+  addrs: [* storage.multiaddr],
+  ; Milliseconds since the node last saw the peer.
+  last_seen_ms: uint64,
+}
+
+storage.debug_request = {}
+
+storage.debug_response =
+  {
+    peer_id: storage.libp2p_peer_id,
+    addrs: [* storage.multiaddr],
+    spr: tstr .size (1..2048),
+    routing_table: {
+      local: { peer_id: storage.libp2p_peer_id, addrs: [* storage.multiaddr] },
+      peers: [* storage.routing_peer],
+    },
+  } /
+  { failure: storage.failure }
+
+storage.metric_label = {
+  name: tstr .size (1..128),
+  value: tstr .size (0..256),
+}
+
+; `value` is the decimal text of the metric's float (no floats, INTERFACE §1.7).
+storage.metric = {
+  name: tstr .size (1..128),
+  kind: "counter" / "gauge" / "histogram" / "summary",
+  help: tstr .size (0..512),
+  value: tstr .size (1..64),
+  labels: [* storage.metric_label],
+}
+
+storage.collect_metrics_request = {}
+
+storage.collect_metrics_response =
+  { metrics: [* storage.metric] } /
+  { failure: storage.failure }
+
+; Changes the level until the next start of the instance (no live reconfiguration).
+; Codes: `invalid-argument` (an unknown topic).
+storage.set_log_level_request = {
+  level: storage.log_level,
+  ? topics: [* { topic: tstr .size (1..64), level: storage.log_level }],
+}
+
+storage.set_log_level_response = {} / { failure: storage.failure }
+
+; Delayed. Codes: `invalid-argument`, `timed-out`, `unavailable`.
+storage.connect_request = {
+  peer_id: storage.libp2p_peer_id,
+  ? addrs: [* storage.multiaddr],
+}
+
+storage.connect_response = {} / { failure: storage.failure }
+
+; Codes: `mix-not-configured` (enabling without mix).
+storage.toggle_private_queries_request = {
+  enabled: bool,
+}
+
+storage.toggle_private_queries_response =
+  { previous: bool } /
+  { failure: storage.failure }
+
+; -- uploads --
+
+; Progress, to the calling route alone: `upload_file`, `upload_finalize`.
+storage.upload_progress_event = {
+  bytes: uint64,
+  ? total: uint64,
+}
+
+; Delayed, with `upload_progress_event`. Codes: `stopping`, `invalid-path`,
+; `path-not-permitted`, `path-unavailable`, `invalid-argument`, `quota-exceeded`.
+storage.upload_file_request = {
+  path: tstr .size (1..4096),
+  ? chunk_size: uint32,
+  ? advertise: bool,
+}
+
+; `locator` is the object's `lcn.storage_fetch` locator, as a catalog gives it.
+; `upload_finalize_response` has the same shape: a response is a map or a choice of
+; maps written in place, not a name for one.
+storage.upload_file_response =
+  { cid: storage.cid, locator: bstr .size (1..4096) } /
+  { failure: storage.failure }
+
+; Codes: `stopping`, `invalid-argument`, `session-limit`.
+storage.upload_init_request = {
+  ? filename: tstr .size (1..255),
+  ? mimetype: tstr .size (1..255),
+  ? chunk_size: uint32,
+  ? advertise: bool,
+}
+
+storage.upload_init_response = { session: storage.session } / { failure: storage.failure }
+
+; Codes: `session-unknown`, `quota-exceeded`.
+storage.upload_chunk_request = {
+  session: storage.session,
+  data: bstr .size (1..1048576),
+}
+
+storage.upload_chunk_response = { bytes: uint64 } / { failure: storage.failure }
+
+; Delayed, with `upload_progress_event`. Codes: `session-unknown`, `quota-exceeded`.
+storage.upload_finalize_request = {
+  session: storage.session,
+}
+
+storage.upload_finalize_response =
+  { cid: storage.cid, locator: bstr .size (1..4096) } /
+  { failure: storage.failure }
+
+; Codes: `session-unknown`.
+storage.upload_cancel_request = {
+  session: storage.session,
+}
+
+storage.upload_cancel_response = {} / { failure: storage.failure }
+
+; -- downloads --
+
+; Progress, to the calling route alone: `download_to_file`.
+storage.download_progress_event = {
+  bytes: uint64,
+  ? total: uint64,
+}
+
+; Writes a new file (never overwrites). Delayed, with `download_progress_event`. Codes:
+; `stopping`, `invalid-cid`, `not-found`, `invalid-path`, `path-not-permitted`,
+; `path-unavailable`, `mix-not-configured`, `timed-out`, `unavailable`.
+storage.download_to_file_request = {
+  cid: storage.cid,
+  path: tstr .size (1..4096),
+  ? local: bool,
+  ? private: bool,
+  ? chunk_size: uint32,
+}
+
+storage.download_to_file_response = { bytes: uint64 } / { failure: storage.failure }
+
+; Codes: `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,
+; `unavailable`.
+storage.download_init_request = {
+  cid: storage.cid,
+  ? local: bool,
+  ? private: bool,
+}
+
+storage.download_init_response =
+  { session: storage.session, size: uint64 } /
+  { failure: storage.failure }
+
+; Delayed while blocks arrive. `max` defaults to 1048576. Codes: `session-unknown`,
+; `timed-out`, `unavailable`.
+storage.download_chunk_request = {
+  session: storage.session,
+  ? max: uint32,
+}
+
+storage.download_chunk_response =
+  { data: bstr .size (0..1048576), eof: bool } /
+  { failure: storage.failure }
+
+; Codes: `session-unknown`.
+storage.download_cancel_request = {
+  session: storage.session,
+}
+
+storage.download_cancel_response = {} / { failure: storage.failure }
+
+; Delayed. Codes: `invalid-cid`, `not-found`, `mix-not-configured`, `timed-out`,
+; `unavailable`.
+storage.download_manifest_request = {
+  cid: storage.cid,
+  ? private: bool,
+}
+
+storage.download_manifest_response =
+  {
+    tree_cid: storage.cid,
+    dataset_size: uint64,
+    block_size: uint32,
+    ? filename: tstr .size (1..255),
+    ? mimetype: tstr .size (1..255),
+  } /
+  { failure: storage.failure }
+
+; -- the store --
+
+; Codes: `invalid-cid`.
+storage.exists_request = {
+  cid: storage.cid,
+}
+
+storage.exists_response = { exists: bool } / { failure: storage.failure }
+
+; A background download into the store. Codes: `stopping`, `invalid-cid`,
+; `mix-not-configured`.
+storage.fetch_request = {
+  cid: storage.cid,
+  ? private: bool,
+}
+
+storage.fetch_response = { download_id: uint64 } / { failure: storage.failure }
+
+; Codes: `invalid-cid`, `not-found` (no such download).
+storage.fetch_status_request = {
+  cid: storage.cid,
+  download_id: uint64,
+}
+
+storage.fetch_status_response =
+  { blocks_done: uint64, blocks_total: uint64, done: bool } /
+  { failure: storage.failure }
+
+storage.fetch_cancel_request = {
+  cid: storage.cid,
+  download_id: uint64,
+}
+
+storage.fetch_cancel_response = {} / { failure: storage.failure }
+
+; First ends `lcn.storage_fetch`'s own unclaimed download of the object. Delayed.
+; Codes: `invalid-cid`, `not-found`, `fetch-running` (an operator's `storage.fetch` of
+; the object runs: cancel it with `storage.fetch_cancel`, then remove).
+storage.remove_request = {
+  cid: storage.cid,
+}
+
+storage.remove_response = { removed: "block" / "dataset" } / { failure: storage.failure }
+
+storage.space_request = {}
+
+storage.space_response =
+  {
+    total_blocks: uint64,
+    quota_max_bytes: uint64,
+    quota_used_bytes: uint64,
+    quota_reserved_bytes: uint64,
+  } /
+  { failure: storage.failure }
+
+storage.manifest_entry = {
+  cid: storage.cid,
+  tree_cid: storage.cid,
+  dataset_size: uint64,
+  ? filename: tstr .size (1..255),
+  ? mimetype: tstr .size (1..255),
+}
+
+; Paged, so a response stays far below 16 MiB. `limit` defaults to 256, at most 1024;
+; `next` is the `after` of the next page. Codes: `invalid-cid` (a bad `after`).
+storage.manifests_request = {
+  ? after: storage.cid,
+  ? limit: uint16,
+}
+
+storage.manifests_response =
+  { manifests: [* storage.manifest_entry], ? next: storage.cid } /
+  { failure: storage.failure }
+
+; Codes: `invalid-cid`, `not-found`.
+storage.get_advertise_request = {
+  cid: storage.cid,
+}
+
+storage.get_advertise_response = { advertise: bool } / { failure: storage.failure }
+
+storage.set_advertise_request = {
+  cid: storage.cid,
+  advertise: bool,
+}
+
+storage.set_advertise_response = {} / { failure: storage.failure }
