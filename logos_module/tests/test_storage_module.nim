@@ -3,136 +3,20 @@
 ## methods, the info methods, `storage.stop` then `storage.start`, the readiness
 ## events, refused configurations, and `_MODULE_destroy` with its time.
 ##
-## Loopback only: the node is `extip:127.0.0.1` with no bootstrap node, so nothing
-## asks the LAN's router for anything (the owner's F1).
+## Loopback only (`helpers/kitcalls`): nothing asks the LAN's router for anything.
+
+when not defined(lcnKitStrictDestroy):
+  {.
+    error:
+      "test_storage_module runs strict only; test_storage_module.nims sets lcnKitStrictDestroy"
+  .}
 
 import std/[monotimes, os, strutils, times]
 
 import pkg/unittest2
-import logos_sdk/cbor
-import logos_sdk/pins
-import logos_sdk/testing/kitruntime
 
-import ../generated/storage_module_kit
 import ../src/storage_module
-
-proc smInit(
-  input: ptr LogosModuleInitInput, outContext: ptr ptr LogosModuleContext
-): LogosResult {.
-  importc: "logos_storage_module_MODULE_init", cdecl, gcsafe, raises: []
-.}
-
-proc smDestroy(
-  module: ptr LogosModuleContext
-) {.importc: "logos_storage_module_MODULE_destroy", cdecl, gcsafe, raises: [].}
-
-proc smFree(
-  module: ptr LogosModuleContext, p: pointer
-) {.importc: "logos_storage_module_MODULE_free", cdecl, gcsafe, raises: [].}
-
-proc smDispatch(
-  module: ptr LogosModuleContext,
-  methodName: cstring,
-  params: ptr UncheckedArray[uint8],
-  paramsLen: csize_t,
-  outResponse: ptr ptr UncheckedArray[uint8],
-  outResponseLen: ptr csize_t,
-): LogosResult {.
-  importc: "logos_storage_module_MODULE_dispatch", cdecl, gcsafe, raises: []
-.}
-
-const ReadinessEvent = "lcn.storage_fetch.fetch_readiness_changed_event"
-
-proc configInput(value: CborValue): seq[byte] =
-  ## One `logos.module_configuration.configuration_input` for storage_module's kit.
-  encodeCbor(
-    cborMap(
-      (cbor("value"), cbor(encodeCbor(value))),
-      (
-        cbor("schema_commitment"),
-        cborMap(
-          (cbor("commitment_model"), cbor(CommitmentModelId)),
-          (cbor("schema_root"), cbor(configurationRoots.schemaRoot)),
-          (cbor("schema_subtree_root"), cbor(configurationRoots.subtreeRoot)),
-          (cbor("hash_profile"), cbor(HashProfileId)),
-          (cbor("hash_suite"), cbor(HashSuiteId)),
-        ),
-      ),
-      (cbor("value_revision"), cbor(1'u64)),
-    )
-  )
-
-proc aloneConfig(): CborValue =
-  ## A node without bootstrap nodes: `extip`, on loopback, at any free port.
-  cborMap(
-    (
-      cbor"network",
-      cborMap(
-        (cbor"listen_ip", cbor"127.0.0.1"),
-        (cbor"nat", cborMap((cbor"extip", cbor"127.0.0.1"))),
-      ),
-    ),
-    (cbor"log", cborMap((cbor"level", cbor"warn"))),
-  )
-
-proc freshDir(name: string): string =
-  result = getTempDir() / "n4-module" / name
-  removeDir(result)
-  createDir(result)
-  setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec})
-
-proc initModule(
-    stateDir: string, config: CborValue, ctx: var ptr LogosModuleContext
-): (int, string) =
-  let configuration = configInput(config)
-  var i = input(stateDir = cstring(stateDir), configuration = configuration)
-  ctx = nil
-  let r = smInit(addr i, addr ctx)
-  (int(r.code), (if r.message == nil: "" else: $r.message))
-
-proc request[T](v: T): seq[byte] =
-  encode(v).get
-
-proc callOk[Resp](ctx: ptr LogosModuleContext, bare: string, params: seq[byte]): Resp =
-  let c = call(smDispatch, smFree, ctx, bare, params)
-  checkpoint bare & ": " & $c.code
-  doAssert c.code == ecOk, bare & " answered " & $c.code
-  Resp.decode(c.response).get
-
-proc status(ctx: ptr LogosModuleContext): StorageStatusResponse =
-  callOk[StorageStatusResponse](ctx, "status", request(StorageStatusRequest()))
-
-proc readinessOf(s: StorageStatusResponse): StorageReadinessKind =
-  doAssert s.kind == StorageStatusResponseKind.Map_node_peers_readiness
-  s.arm_Map_node_peers_readiness.readiness.kind
-
-proc nodeOf(
-    s: StorageStatusResponse
-): StorageStatusResponseARMapNodePeersReadinessNodeChoiceKind =
-  s.arm_Map_node_peers_readiness.node.kind
-
-proc waitReady(ctx: ptr LogosModuleContext, within = initDuration(seconds = 10)): bool =
-  let until = getMonoTime() + within
-  while getMonoTime() < until:
-    if status(ctx).readinessOf == StorageReadinessKind.Ready:
-      return true
-    sleep(50)
-  false
-
-proc readinessEvents(): seq[string] =
-  ## The readiness values published so far, in order.
-  withLock publishedLock:
-    for (name, payload, _) in published:
-      if name == ReadinessEvent:
-        let e = LcnNSStorageFetchFetchReadinessChangedEvent.decode(payload).get
-        result.add toLowerAscii($e.readiness.kind)
-
-proc clearPublished() =
-  withLock publishedLock:
-    published.setLen(0)
-
-template failureOf(r: untyped): StorageFailureCodeKind =
-  r.arm_Map_failure.failure.code.kind
+import ./helpers/kitcalls
 
 suite "storage_module through its C symbols":
   test "init, the node's methods, stop, start and destroy":
