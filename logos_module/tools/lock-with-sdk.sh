@@ -22,7 +22,9 @@
 # The lift writes locks offline. So it refuses to start unless the pinned chronos is installed in
 # nimbledeps/pkgs2, step 3 runs Nimble with --offline, and a lock that needed any other install
 # Nimble lacked, the SDK's included, fails, whether it is refused offline or Nimble installed it
-# anyway. On any failure it puts
+# anyway. Keep both checks: --offline stops the network, not a checkout from Nimble's own cache
+# under HOME (scratch case D), so the failure on an added install is the check that holds. On any
+# failure it puts
 # storage.nimble, nimble.lock, nimbledeps/nimbledata2.json and nimbledeps' pkgs2 and bin listings
 # back as they were. Nimble's caches under HOME are left as caches.
 #
