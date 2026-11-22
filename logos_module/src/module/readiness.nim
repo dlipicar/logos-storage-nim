@@ -23,6 +23,10 @@
 ## **[IMPL]** A connected peer whose last probe failed, or whose probe is in flight, is
 ## not evidence until it answers one: the probe's own dial would otherwise count.
 ##
+## **The limit** (the README states it): a peer whose machine vanishes sends no close,
+## so its connection lingers until libp2p's five-minute idle timeout, and `offline` can
+## come up to about 5.5 minutes after such a loss.
+##
 ## nim-libp2p 2.3.5 has no hook for either input (S3), so a poll on the module thread
 ## reads them once a `tick`. `ready` never waits on `KadDHT.waitBootstrap()`, which a
 ## stalled bootstrap node holds for minutes. Changes are passed to `onChange` (the kit
