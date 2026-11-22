@@ -239,12 +239,15 @@ proc noteRead*(p: ReadinessPoll) =
   p.probeIfDue(now, p.counted())
 
 proc run(p: ReadinessPoll) {.async: (raises: [CancelledError]).} =
+  # [IMPL] The first tick comes one `tick` after the start, never inside it: the start
+  # runs inside `_init`, whose node may already hold a connection from storage's
+  # AutoNAT dials, and no event is published before `_init` returns.
   while true:
-    p.tick()
     await sleepAsync(p.cadence.tick)
+    p.tick()
 
 proc start*(p: ReadinessPoll) =
-  ## At the start's end.
+  ## At the start's end, in `starting`; the first tick comes one `tick` later.
   doAssert p.loop.isNil
   p.began = Moment.now()
   p.lastEvidence = p.began
