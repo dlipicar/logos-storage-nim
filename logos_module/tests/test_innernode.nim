@@ -44,10 +44,13 @@ proc listenPort(n: InnerNode): Port =
     if p.isSome:
       return p.get
 
-proc liveTimers(): int =
-  ## Timers on this thread's loop that are still armed.
+proc liveTimers(dueAfter = ZeroDuration): int =
+  ## Timers on this thread's loop that are still armed and due more than `dueAfter`
+  ## from now.
+  let after = Moment.now() + dueAfter
   for i in 0 ..< getThreadDispatcher().timers.len:
-    if not getThreadDispatcher().timers[i].function.function.isNil:
+    let timer = getThreadDispatcher().timers[i]
+    if not timer.function.function.isNil and timer.finishAt > after:
       inc result
 
 discard setupLogSink(
@@ -162,7 +165,9 @@ suite "the inner node: two phases and the stop":
     let held = createStreamServer(initTAddress("127.0.0.1:0"))
     let port = held.localAddress.port
     let before = openCounters()
-    let timersBefore = liveTimers()
+    # Armed timers due later than a minute: storage's maintenance sleep would be
+    # one (`--block-mi` is 10 min by default). The stop's own 5 s timer is not.
+    let longBefore = liveTimers(1.minutes)
     let node = InnerNode.new(
       StorageConf.load(
         cmdLine = @[
@@ -182,11 +187,10 @@ suite "the inner node: two phases and the stop":
     check node.unclean == ""
     echo "  failed listen: ", res.error.msg
     check openCounters() == before
-    # Not checked here: storage's maintenance timer stays armed after a failed
-    # listening phase, and its next block check reads the closed store (reported to
-    # planning, 2026-11-22; the fix is storage's). So nothing after this test may run
-    # for a maintenance interval on this thread.
-    echo "  armed timers before: ", timersBefore, " after: ", liveTimers()
+    # L1's amendment (A): a failed `startListening` stops what it started, so the
+    # maintenance timer is not left armed over the closed store. Storage's own suite
+    # tests it at `--block-mi=1`; here, no timer due later than a minute is left.
+    check liveTimers(1.minutes) == longBefore
     await held.closeWait()
 
   test "a failed stop or close marks the node, and it refuses to start again":
