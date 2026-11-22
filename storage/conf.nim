@@ -161,8 +161,7 @@ type
     nat* {.
       desc:
         "Specify method to use for determining public address. " &
-        "Must be one of: none, auto, extip:<IP>. " &
-        "With none, the node never asks the router for a port mapping.",
+        "Must be one of: auto, extip:<IP>.",
       defaultValue: defaultNatConfig(),
       defaultValueDesc: "auto",
       name: "nat"
@@ -429,11 +428,7 @@ func validateAutonatConfig*(config: StorageConf): ?!void =
     return failure "--relay-server requires --nat=extip:<IP>"
 
   if config.bootstrapNodes.len == 0 and not config.nat.hasExtIp:
-    let mode =
-      case config.nat.nat
-      of NatStrategy.NatAuto: "auto"
-      of NatStrategy.NatNone: "none"
-    return failure "--nat=" & mode & " requires --bootstrap-node"
+    return failure "--nat=auto requires --bootstrap-node"
 
   if config.natMaxQueueSize < 1:
     return failure "--nat-max-queue-size must be at least 1"
@@ -534,8 +529,6 @@ proc parseCmdArg*(
 
 func parse*(T: type NatConfig, p: string): Result[NatConfig, string] =
   case p.toLowerAscii
-  of "none":
-    return ok(NatConfig(hasExtIp: false, nat: NatStrategy.NatNone))
   of "auto":
     return ok(NatConfig(hasExtIp: false, nat: NatStrategy.NatAuto))
   else:
@@ -547,8 +540,7 @@ func parse*(T: type NatConfig, p: string): Result[NatConfig, string] =
         let error = "Not a valid IP address: " & p[6 ..^ 1]
         return err(error)
     else:
-      return
-        err("Not a valid NAT option: " & p & ". Valid options: none, auto, extip:<IP>")
+      return err("Not a valid NAT option: " & p & ". Valid options: auto, extip:<IP>")
 
 proc parseCmdArg*(T: type NatConfig, p: string): T {.raises: [ConfigurationError].} =
   let res = NatConfig.parse(p)
