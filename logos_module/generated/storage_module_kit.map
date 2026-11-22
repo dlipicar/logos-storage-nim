@@ -7,6 +7,7 @@
     logos_storage_module_MODULE_call_surface;
     logos_storage_module_MODULE_free;
     logos_storage_module_MODULE_dispatch;
+    logos_storage_module_MODULE_async_api;
     logos_storage_module_CALL_storage_Collect_metrics;
     logos_storage_module_CALL_storage_Connect;
     logos_storage_module_CALL_storage_Data_dir;

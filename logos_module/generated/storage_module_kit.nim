@@ -53,6 +53,10 @@
 ## and `initModule`, `destroyModule` and `applyConfiguration` may return a
 ## future of their result.
 ##
+## Deferred (DECISIONS G338): the kit exports `_MODULE_async_api`; a submitted
+## invocation runs the same handler on the module thread, and its cancellation
+## cancels an `async` handler's future.
+##
 ## The template also exports the typed provider functions (INTERFACE §2.4),
 ## which call the same handlers.
 
@@ -9217,6 +9221,19 @@ template exportStorageModule*(T: typedesc) =
     kitEnter()
     confinedDispatch(module, methodName, paramsCbor, paramsLen, outResponseCbor, outResponseLen, storageModuleKitRoute)
 
+  proc storageModuleKitSubmit(module: ptr LogosModuleContext, invocation: ptr LogosProviderInvocation) {.cdecl, gcsafe, raises: [].} =
+    kitEnter()
+    confinedSubmit(module, invocation, storageModuleKitRoute)
+
+  proc storageModuleKitRequestCancel(module: ptr LogosModuleContext, invocation: ptr LogosProviderInvocation) {.cdecl, gcsafe, raises: [].} =
+    kitEnter()
+    confinedRequestCancel(module, invocation)
+
+  let storageModuleKitAsyncApiData = LogosAsyncProviderApi(abiVersion: AsyncProviderAbiVersion, structSize: csize_t(sizeof(LogosAsyncProviderApi)), submit: storageModuleKitSubmit, requestCancel: storageModuleKitRequestCancel)
+
+  proc storageModuleKitAsyncApi(): ptr LogosAsyncProviderApi {.exportc: "logos_storage_module_MODULE_async_api", dynlib, cdecl, gcsafe, raises: [].} =
+    unsafeAddr storageModuleKitAsyncApiData
+
   proc storageModuleKitCall0(p0: ptr LogosModuleContext, p1: ptr LogosResponseOwner, p2: ptr logos_storage_Collect_metrics_response_t): LogosResult {.exportc: "logos_storage_module_CALL_storage_Collect_metrics", dynlib, cdecl, gcsafe, raises: [].} =
     kitEnter()
     if p0 == nil or p1 == nil or p2 == nil:
@@ -9471,6 +9488,7 @@ template exportStorageModule*(T: typedesc) =
       ("logos_storage_module_MODULE_call_surface", cast[pointer](storageModuleKitCallSurface)),
       ("logos_storage_module_MODULE_free", cast[pointer](storageModuleKitFree)),
       ("logos_storage_module_MODULE_dispatch", cast[pointer](storageModuleKitDispatch)),
+      ("logos_storage_module_MODULE_async_api", cast[pointer](storageModuleKitAsyncApi)),
       ("logos_storage_module_CALL_storage_Collect_metrics", cast[pointer](storageModuleKitCall0)),
       ("logos_storage_module_CALL_storage_Connect", cast[pointer](storageModuleKitCall1)),
       ("logos_storage_module_CALL_storage_Data_dir", cast[pointer](storageModuleKitCall2)),
