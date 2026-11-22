@@ -336,9 +336,16 @@ proc stop*(s: StorageServer) {.async.} =
       s.holePunchHandler.get, PeerEventKind.Joined
     )
 
+  # A failure of the mix transport's stop, a cancel included, must not skip the
+  # stops below: the switch, the node, the repo store and maintenance's timer
+  # would be left running. It is kept and raised at the end.
+  var mixFailure: ref CatchableError = nil
   if not s.mixTransport.isNil:
     try:
       await s.mixTransport.stop()
+    except CatchableError as exc:
+      warn "Failed to stop the mix transport, stopping the rest", error = exc.msg
+      mixFailure = exc
     finally:
       await s.storageNode.engine.detach(DownloadTransport.Mix)
       s.mixTransport = nil
@@ -375,12 +382,15 @@ proc stop*(s: StorageServer) {.async.} =
   s.isStarted = false
   s.isListening = false
 
-  if res.failed.len > 0:
-    error "Failed to stop Storage node", failures = res.failed.len
-    raise newException(
-      StorageError,
-      "Failed to stop Storage node: " & res.failed.mapIt(it.error.msg).join(", "),
-    )
+  var failures = res.failed.mapIt(it.error.msg)
+  if not mixFailure.isNil and not (mixFailure of CancelledError):
+    failures.insert("mix transport: " & mixFailure.msg, 0)
+  if failures.len > 0:
+    error "Failed to stop Storage node", failures = failures.len
+    raise
+      newException(StorageError, "Failed to stop Storage node: " & failures.join(", "))
+  if not mixFailure.isNil:
+    raise (ref CancelledError)(mixFailure)
   if res.cancelled.len > 0:
     warn "Storage node stop was cancelled due to child stop routine(s) being cancelled, child routines cancelled: ",
       cancellations = res.cancelled.len
@@ -391,6 +401,12 @@ proc stop*(s: StorageServer) {.async.} =
     )
 
 proc close*(s: StorageServer) {.async.} =
+  # Maintenance's timer first, whatever the started state: a timer still armed
+  # would run its block check over the closed store. A no-op when it was never
+  # armed or is already stopped, and it cannot raise. Never call `close` from the
+  # timer's own callback: it would wait for itself.
+  await s.maintenance.stop()
+
   var futures = @[s.storageNode.close(), s.repoStore.close()]
 
   let res = await noCancel allDone[void](futures)
