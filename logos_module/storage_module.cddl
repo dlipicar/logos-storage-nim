@@ -24,15 +24,20 @@ _implements = [
 ; another caller gets `session-unknown`, as for an id that does not exist; a caller
 ; with no module-instance view gets `invalid-argument`, "sessions need a module caller".
 ; Ids are 128-bit random, as hex. At most 16 per caller and 256 in all, ended after 10
-; minutes idle and with the node.
+; minutes idle and with the node. A session takes one call at a time: a call while
+; another of the same session runs answers `invalid-argument`.
 ;
 ; Paths (plan §3.7, G429, G99) are in this module's own namespace, never the caller's:
 ; absolute, without `..`, inside `files.import_roots` (uploads) or `files.export_roots`
 ; (downloads), compared after resolving symbolic links. Both are empty by default.
 ;
+; `private` (G147), on each download method, is false when absent: true moves the whole
+; download to mix, its manifest lookup and its blocks. It needs mix enabled with DHT
+; proxies (`mix.enabled`, `mix.dht_proxies`), else `mix-not-configured`.
+;
 ; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,
-; `toggle_private_queries`, `set_advertise`, `remove`, `data_dir`) are ordinary methods;
-; the node's policy grants them, by method, to the orchestrator and the operator only.
+; `set_advertise`, `remove`, `data_dir`) are ordinary methods; the node's policy grants
+; them, by method, to the orchestrator and the operator only.
 
 ; -- common types --
 
@@ -176,15 +181,6 @@ storage.connect_request = {
 
 storage.connect_response = {} / { failure: storage.failure }
 
-; Codes: `mix-not-configured` (enabling without mix).
-storage.toggle_private_queries_request = {
-  enabled: bool,
-}
-
-storage.toggle_private_queries_response =
-  { previous: bool } /
-  { failure: storage.failure }
-
 ; -- uploads --
 
 ; Progress, to the calling route alone: `upload_file`, `upload_finalize`.
@@ -218,7 +214,8 @@ storage.upload_init_request = {
 
 storage.upload_init_response = { session: storage.session } / { failure: storage.failure }
 
-; Codes: `session-unknown`, `quota-exceeded`.
+; `bytes` is what the session has taken so far, this chunk included. Codes:
+; `session-unknown`, `quota-exceeded`.
 storage.upload_chunk_request = {
   session: storage.session,
   data: bstr .size (1..1048576),
@@ -263,8 +260,11 @@ storage.download_to_file_request = {
 
 storage.download_to_file_response = { bytes: uint64 } / { failure: storage.failure }
 
-; Codes: `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,
-; `unavailable`.
+; `local`: the store must hold the object's manifest (its missing blocks are still
+; fetched). Otherwise the manifest is looked up first, within `fetch.lookup_timeout_ms`
+; (over mix `fetch.private_lookup_timeout_ms`). Delayed while it is. Codes:
+; `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,
+; `timed-out`, `unavailable`.
 storage.download_init_request = {
   cid: storage.cid,
   ? local: bool,
@@ -275,8 +275,9 @@ storage.download_init_response =
   { session: storage.session, size: uint64 } /
   { failure: storage.failure }
 
-; Delayed while blocks arrive. `max` defaults to 1048576. Codes: `session-unknown`,
-; `timed-out`, `unavailable`.
+; Delayed while blocks arrive. `max` defaults to 1048576. `timed-out` leaves the read
+; running, and the next call takes its bytes. At `eof` the session ends. Codes:
+; `session-unknown`, `timed-out`, `unavailable`.
 storage.download_chunk_request = {
   session: storage.session,
   ? max: uint32,
@@ -319,8 +320,10 @@ storage.exists_request = {
 
 storage.exists_response = { exists: bool } / { failure: storage.failure }
 
-; A background download into the store. Codes: `stopping`, `invalid-cid`,
-; `mix-not-configured`.
+; A background download into the store, once the object's manifest is in hand: from the
+; store, or looked up as `download_init` does. Delayed while it is. A download of the
+; object that runs already gives its id. Codes: `stopping`, `invalid-cid` (not a
+; manifest CID), `not-found`, `mix-not-configured`, `timed-out`, `unavailable`.
 storage.fetch_request = {
   cid: storage.cid,
   ? private: bool,
@@ -347,7 +350,9 @@ storage.fetch_cancel_response = {} / { failure: storage.failure }
 
 ; First ends `lcn.storage_fetch`'s own unclaimed download of the object. Delayed.
 ; Codes: `invalid-cid`, `not-found`, `fetch-running` (an operator's `storage.fetch` of
-; the object runs: cancel it with `storage.fetch_cancel`, then remove).
+; the object runs: cancel it with `storage.fetch_cancel`, then remove),
+; `invalid-argument` (a block CID of a block that a dataset in the store references:
+; storage keeps it until it expires).
 storage.remove_request = {
   cid: storage.cid,
 }
@@ -391,6 +396,7 @@ storage.get_advertise_request = {
 
 storage.get_advertise_response = { advertise: bool } / { failure: storage.failure }
 
+; Codes: `invalid-cid`, `not-found`.
 storage.set_advertise_request = {
   cid: storage.cid,
   advertise: bool,
