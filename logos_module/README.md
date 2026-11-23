@@ -7,8 +7,6 @@ configuration schema is `storage_module_configuration.cddl`, and `generated/` ho
 Until the lift, the module builds in path mode against an SDK installed by hand. `logos_sdk.pin` names
 that install, and storage's `storage.nimble` and `nimble.lock` stay upstream's ([DECISIONS I128]).
 
-This README is not complete yet: N-4.5 completes it (N-4 plan §1 item 11, §6). It states so far:
-
 ## Start: a stalled bootstrap node and the startup deadline
 
 `_init` returns once storage's own `start` has, and `storage.start` after a `storage.stop` answers the
@@ -84,6 +82,10 @@ The module serves the Package Manager's reads (`src/module/fetchserve.nim`; [DEC
   `fetch.read_timeout_ms` (60 s) for its blocks; a private read waits until 180 s after its call
   began. A read at its bound answers `unavailable`, and its `detail` says how many blocks the download
   holds. The download goes on, and a retry of the same offset joins it.
+- **The longest call, at the defaults:** `stat_object` 60 s direct and 120 s private (the lookup bound);
+  `read_object` 120 s and 180 s (the lookup bound plus `fetch.read_timeout_ms`). A consumer's per-call
+  deadline sits above these (the Package Manager's `read_deadline_ms`, 300 s by default), so a deployment
+  that raises the bounds raises the consumer's deadline too: nothing checks the two against each other.
 - **The module's own downloads.** With no read waiting, one ends after `fetch.download_idle_ms`
   (30 s). A cancelled read that was the only one waiting ends it at once. At most four run at once: a
   read that would start a fifth answers `unavailable`, "too many objects downloading". A download an
@@ -183,6 +185,95 @@ own Request or Response, over the caller's route; nothing relays it through the 
   are slow by design: on loopback mix, about 20 s for a one-block object and
   about 18 KB/s after that (the N-4.1 spike's S7, plan §5.3), since each of a round trip's six hops adds a random
   delay with a 100 ms mean. A real mix network is slower.
+
+## Keys: the two files in the state directory
+
+The node's identity is two files in its state directory. There is no method to import a key: an
+operator who keeps an identity places its files ([DECISIONS G480]).
+- **`<state>/key`**: the libp2p node key, a secp256k1 private key in libp2p's encoding (storage's
+  `setupKey`). Its mode must be exactly 0600: any other, 0400 included, refuses the start.
+- **`<state>/mix-identity`**: the mix identity, 64 bytes, the Curve25519 public key then the private
+  key. Storage refuses a file of another size, or whose public key is not the private key's. Its mode
+  is not checked, by storage or by the module: an operator who places one sets it to 0600 (upstream
+  draft #221).
+- **When they are read:** at each start of the inner node, so at `_init` and at each `storage.start`
+  after a `storage.stop`. A file placed or replaced before the first start, or between a stop and a
+  start, takes effect then. A replaced file gives the node another identity, silently: another peer
+  id, or another mix identity, and peers that knew the old one no longer find it.
+- **Made when missing,** at that start (`mix-identity` only with `mix.enabled`), and never overwritten.
+  A bad file, at the wrong mode or not a key, stops the start: `_init` fails, or `storage.start`
+  answers `failed` with storage's message. The module leaves the file as it is (`tests/test_innernode`'s
+  malformed-key and malformed-mix-identity cases).
+- **Nothing erases them.** They are plain files, so a backup of the state directory holds them, and
+  the module holds the key in ordinary memory, which refc never wipes. The key file's name is not
+  configurable, by design.
+
+## Expiry: fixed when a block is stored
+
+Every block the node stores gets its expiry when it is stored: now plus `store.block_ttl_ms` (30 days
+by default). There is no method to change an object's expiry ([DECISIONS G480]; storage's own path for
+it has no caller, upstream draft #222).
+- **A seeder sets `store.block_ttl_ms` before its first upload.** Raising it later does not extend what
+  the store already holds; only blocks stored after the change get the new figure.
+- **`storage.remove` retires an object** before its expiry.
+- **An instance that both seeds and fetches** keeps the blocks it fetched for other nodes as long as
+  its own: there is one TTL for both. So do not combine the two roles in one instance, or remove what
+  was fetched.
+
+## The environment: two log switches
+
+The module reads no environment variable that changes what the node does. It never calls storage's
+`StorageConf.load`, so storage's own variables (`STORAGE_*`) are never read. It has no home directory
+and no configuration file: the data directory is the state directory. A hosted instance gets only the
+names in the daemon's `runtime.module_host_env` (core's HOST-CONFIG). Two variables change log output
+only (plan §4.1):
+- **`DEBUG=1`** makes libplum's own logging verbose. It is read when port mapping starts
+  (`storage/nat.nim:55`), so only with `network.nat` set to `auto`.
+- **`NO_COLOR`** turns off colours in chronicles' text output. The module already writes plain text
+  when its standard error is not a terminal, as under a Module Host.
+
+`tests/test_env_switches` runs a hosted instance with `NO_COLOR=1`, and `tests/test_module_hosted` runs
+with a poisoning environment (`HOME`, `XDG_*`, `STORAGE_*`, `DEBUG=1`) and checks that nothing else
+changes.
+
+## Running under logosd
+
+`tests/test_module_hosted` drives the module as an operator does: core's logosd, logos-module-host and
+logosctl, built from the core checkout `LCN_CORE_DIR` names, with the module's library built against
+that commit's SDK (`tests/helpers/hosted.nim`, `tools/corebuild.nim`). Its daemon configuration is the
+model for a deployment:
+- storage_module `hosted_dynamic`, placement `process`, in `orchestration.start`, with its
+  configuration declaration and a provisioned value;
+- `runtime.stop_deadline_ms` 15000 and `shutdown_grace_ms` 20000: past the stop deadline a Module Host
+  is ended, and the stop deadline leaves room for the close of a large repository;
+- `transport.write_stall_timeout_ms` 10000, so a 1 MiB response is not cut off while its reader is busy;
+- an operator rule that lets `lcn_call` discover both contract views (`storage_module` and
+  `lcn.storage_fetch`) and route to and call the primary one, for `logosctl call storage_module …`;
+- no `orchestration.restart`: the orchestrator's default policy realizes the instance again in a new
+  host as soon as its host ends by itself.
+
+Until core's orchestrator calls the preparation method (the wave 3 core step), an operator calls
+`storage.stop` before `logosctl module stop`; a release then only frees memory. `module stop` is the
+instance's intent until a `module start`: logosd's next start leaves it unloaded. `module start` makes a
+new node over the same state directory, with the same peer id and objects.
+
+A host ended in an upload, or at `storage.stop`'s close, leaves a consistent repository: after the next
+start, every finished object is held and readable, an unfinished upload has no manifest, and its blocks
+expire by the block TTL. The suite ends the host once the close's log line is written and before the stop
+answers. The close takes a few milliseconds, so the end can come just after it. The restart policy opens
+the repository again at once, in a new host; the instance's `host-terminated` state lasts only until then,
+so the suite tells the end by logosd's log line `runtime: the Module Host of storage ended unexpectedly`.
+
+To run it: `LCN_CORE_DIR=<core checkout>`, whose `src/` and `sdk/` are committed. `N4_HOSTS` builds core's
+programs `orc`, `refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and
+`orc` otherwise, so the release library goes with the release hosts. `N4_KEEP_HOSTED=1` keeps the
+deployment's directory and logs. `tests/test_env_switches` uses the same harness for its `NO_COLOR` case.
+
+## The configuration schema is frozen
+
+Every declaration in `storage_module_configuration.cddl` is frozen, and so are the defaults
+`src/module/config.nim` applies: a change to either is a new version of the module ([DECISIONS G480]).
+Comments stay free.
 
 ## `library_version` in a build without storage's git history
 

@@ -12,6 +12,7 @@ import pkg/asynctest/chronos/unittest2
 import pkg/chronos
 import pkg/confutils
 import pkg/libp2p/crypto/crypto
+import pkg/libp2p_mix/curve25519
 import pkg/questionable/results
 
 import pkg/storage/node
@@ -19,7 +20,7 @@ import pkg/storage/utils/addrutils
 
 import ../src/module/innernode
 import ../src/module/logsink
-import ./helpers/seeder
+import ./helpers/[mixnet, seeder]
 
 proc tmpRoot(): string =
   getTempDir() / "n4-innernode"
@@ -95,6 +96,27 @@ suite "the state directory and the key":
     check res.isErr
     check "<state>/key" in res.error.msg
 
+  test "a malformed key file is refused, stops the start, and is never rewritten":
+    # README, placed key files: a file at mode 0600 that is not a libp2p-encoded
+    # secp256k1 key.
+    let dir = freshDir("malformed-key")
+    createDir(dir / "repo")
+    let bad = "not a libp2p key"
+    writeFile(dir / KeyFileName, bad)
+    setFilePermissions(dir / KeyFileName, {fpUserRead, fpUserWrite})
+    let res = loadKey(dir)
+    check res.isErr
+    check "<state>/key" in res.error.msg
+
+    let node = InnerNode.new(load(dir, @["--nat=extip:127.0.0.1"]))
+    let start = await node.start()
+    check start.isErr
+    check "<state>/key" in start.error.msg
+    check node.server.isNil
+    check node.unclean == ""
+    check readFile(dir / KeyFileName) == bad
+    check getFilePermissions(dir / KeyFileName) == {fpUserRead, fpUserWrite}
+
 suite "the inner node: the start and the stop":
   var seed: HelperPeer
 
@@ -149,6 +171,40 @@ suite "the inner node: the start and the stop":
     check (await node.start()).isOk
     check node.server.config.nat.hasExtIp
     check $node.server.config.nat.extIp == "127.0.0.1"
+    let report = await node.stop()
+    check report.openAfter.len == 0
+
+  test "a malformed mix-identity stops the start and is never rewritten":
+    # README, placed key files: storage reads `<state>/mix-identity` (64 bytes, the
+    # public key then the private one) at each start with mix enabled. Storage does
+    # not check its mode (ISSUES.md); the module does not either (owner's rule).
+    let relay = mixNode(tmpRoot() / "mix-relay", 1)
+    let args = @[
+      "--nat=extip:127.0.0.1", "--mix-enabled", "--mix-pool-json=" & poolJson([relay])
+    ]
+    let dir = freshDir("malformed-mix")
+    let size = 2 * FieldElementSize # storage's MixIdentityFileSize, not exported
+    let bad = [("short", "not a mix identity"), ("inconsistent", newString(size))]
+    for (what, bytes) in bad:
+      checkpoint what
+      writeFile(dir / "mix-identity", bytes)
+      let before = openCounters()
+      let node = InnerNode.new(load(dir, args))
+      let res = await node.start()
+      check res.isErr
+      check "could not start" in res.error.msg
+      check "mix-identity" in res.error.msg
+      echo "  ", what, " mix-identity: ", res.error.msg
+      check node.server.isNil
+      check node.unclean == ""
+      check openCounters() == before
+      check readFile(dir / "mix-identity") == bytes
+
+    # The same configuration starts once the file is gone: storage makes a new one.
+    removeFile(dir / "mix-identity")
+    let node = InnerNode.new(load(dir, args))
+    check (await node.start()).isOk
+    check getFileSize(dir / "mix-identity") == size
     let report = await node.stop()
     check report.openAfter.len == 0
 
