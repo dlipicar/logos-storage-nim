@@ -248,7 +248,9 @@ model for a deployment:
   is ended, and the stop deadline leaves room for the close of a large repository;
 - `transport.write_stall_timeout_ms` 10000, so a 1 MiB response is not cut off while its reader is busy;
 - an operator rule that lets `lcn_call` discover both contract views (`storage_module` and
-  `lcn.storage_fetch`) and route to and call the primary one, for `logosctl call storage_module …`.
+  `lcn.storage_fetch`) and route to and call the primary one, for `logosctl call storage_module …`;
+- no `orchestration.restart`: the orchestrator's default policy realizes the instance again in a new
+  host as soon as its host ends by itself.
 
 Until core's orchestrator calls the preparation method (the wave 3 core step), an operator calls
 `storage.stop` before `logosctl module stop`; a release then only frees memory. `module stop` is the
@@ -258,7 +260,9 @@ new node over the same state directory, with the same peer id and objects.
 A host ended in an upload, or at `storage.stop`'s close, leaves a consistent repository: after the next
 start, every finished object is held and readable, an unfinished upload has no manifest, and its blocks
 expire by the block TTL. The suite ends the host once the close's log line is written and before the stop
-answers. The close takes a few milliseconds, so the end can come just after it.
+answers. The close takes a few milliseconds, so the end can come just after it. The restart policy opens
+the repository again at once, in a new host; the instance's `host-terminated` state lasts only until then,
+so the suite tells the end by logosd's log line `runtime: the Module Host of storage ended unexpectedly`.
 
 To run it: `LCN_CORE_DIR=<core checkout>`, whose `src/` and `sdk/` are committed. `N4_HOSTS` builds core's
 programs `orc`, `refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and

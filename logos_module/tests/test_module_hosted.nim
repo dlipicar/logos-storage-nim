@@ -10,6 +10,11 @@
 ## close, and last the poisoning environment, set from the first start on, checked to
 ## have changed nothing. A case's failure leaves the later ones failing too.
 ##
+## logosd runs with the orchestrator's default restart policy, so a killed host's instance
+## is realized again in a new host at once. The cases that end the host tell its end by
+## the Runtime's diagnostic in logosd's log, not by the instance's `host-terminated`
+## state, which a slow build leaves before a poll sees it.
+##
 ## The host is ended at the close as near as a test of the shipped library can: once the
 ## close's log line is written, before the stop answers. The close itself takes 0 to 2 ms
 ## on the Mac, so the end may come just after it returns; a pause inside it would need a
@@ -21,7 +26,10 @@ import pkg/unittest2
 
 import ./helpers/hosted
 
-const CloseLine = "storage_module: closing the node" ## `innernode.stop`'s, at info
+const
+  CloseLine = "storage_module: closing the node" ## `innernode.stop`'s, at info
+  HostEndedLine = "runtime: the Module Host of " & Instance & " ended unexpectedly"
+    ## the Runtime's diagnostic, which logosd logs at info
 
 let coreDir = getEnv(CoreVar)
 
@@ -49,15 +57,15 @@ proc waitLine(d: Deployment, line: string, offset: int64, ms: int): bool =
         return true
       seen = size
 
-proc terminated(d: Deployment): bool =
-  ## The instance reports its host's end (HOST-CONFIG, "A host that ends by itself").
-  let until = getMonoTime() + initDuration(milliseconds = CallMs)
-  while getMonoTime() < until:
-    if "host-terminated" in d.moduleStatus():
-      return true
-    sleep(50)
-  checkpoint("module status: " & d.moduleStatus())
-  false
+proc terminated(d: Deployment, pid: Pid, mark: int64): bool =
+  ## Whether the killed host `pid` ended and logosd's Runtime saw it end unexpectedly
+  ## (HOST-CONFIG, "A host that ends by itself"): the Runtime's diagnostic, which logosd
+  ## logs, written past `mark`. Not the instance's `host-terminated` state: the
+  ## orchestrator's restart policy, on by default, realizes the instance again in a new
+  ## host, and on a slow build it is back to `ready` before a poll sees the state.
+  result = pid.gone(ShutdownGraceMs) and d.waitLine(HostEndedLine, mark, CallMs)
+  if not result:
+    checkpoint("module status: " & d.moduleStatus())
 
 if coreDir.len == 0:
   suite "storage_module over core's logosd (plan §7.3)":
@@ -134,8 +142,9 @@ else:
       let unfinished = d.upload(content(3 * Mi, "n4.5 hosted unfinished"), chunks = 2)
       check unfinished.cid.len == 0
       let pid = d.host()
+      let mark = getFileSize(d.errPath)
       check kill(pid, SIGKILL) == 0
-      check d.terminated()
+      check d.terminated(pid, mark)
       check d.stopDaemon() == 0
       check d.start()
       check d.waitState("ready")
@@ -165,7 +174,7 @@ else:
       checkpoint("storage.stop: exit " & $code & ": " & answer)
       check code != 0
       check "\"discovery_stopped\"" notin answer
-      check d.terminated()
+      check d.terminated(pid, mark)
       check d.stopDaemon() == 0
       check d.start()
       check d.waitState("ready")

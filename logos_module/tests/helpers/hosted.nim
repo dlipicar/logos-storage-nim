@@ -621,15 +621,21 @@ proc release*(d: var Deployment) =
     discard kill(pid, SIGKILL)
 
 proc storageHost*(d: Deployment): Pid =
-  ## The storage instance's host, 0 if none: of this build's hosts, the one with a file
-  ## open under the session's state directory. lcn_call's host runs the same program
-  ## with the same arguments and environment (core's `hostsup.nim`, `module_host_env`),
-  ## but has no state assignment.
-  let state = expandFilename(d.session / "state") & "/"
+  ## The storage instance's host while its node runs, 0 if none: of this build's hosts,
+  ## the one holding a LevelDB `LOCK` of the node's repository open, under the session's
+  ## instance state (`state/modules/`). lcn_call's host runs the same program with the
+  ## same arguments and environment (core's `hostsup.nim`, `module_host_env`), so what
+  ## the node itself holds open tells them apart. Two such hosts fail the call.
+  let modules = expandFilename(d.session / "state" / "modules") & "/"
+  var found: seq[Pid]
   for pid in hostPids(d.built.tools.moduleHost):
     for f in openFiles(pid):
-      if f.startsWith(state):
-        return pid
+      if f.startsWith(modules) and f.extractFilename == "LOCK":
+        found.add(pid)
+        break
+  doAssert found.len <= 1, "hosts holding the node's repository: " & $found
+  if found.len == 1:
+    result = found[0]
 
 proc readyStatus*(d: Deployment): JsonNode =
   ## `storage.status` once it answers a running node, `ready`, else nil at `CallMs`: with
