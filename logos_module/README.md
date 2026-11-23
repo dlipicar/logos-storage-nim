@@ -5,7 +5,8 @@ configuration schema is `storage_module_configuration.cddl`, and `generated/` ho
 `lcn-gen kit --confined --async-api` writes from them (do not edit it).
 
 Until the lift, the module builds in path mode against an SDK installed by hand. `logos_sdk.pin` names
-that install, and storage's `storage.nimble` and `nimble.lock` stay upstream's ([DECISIONS I128]).
+that install, and storage's `storage.nimble` and `nimble.lock` stay upstream's ([DECISIONS I128]). The
+Nix package needs neither: it builds against its core input's SDK ("The Nix package", below).
 
 ## Start: a stalled bootstrap node and the startup deadline
 
@@ -267,7 +268,49 @@ so the suite tells the end by logosd's log line `runtime: the Module Host of sto
 To run it: `LCN_CORE_DIR=<core checkout>`, whose `src/` and `sdk/` are committed. `N4_HOSTS` builds core's
 programs `orc`, `refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and
 `orc` otherwise, so the release library goes with the release hosts. `N4_KEEP_HOSTED=1` keeps the
-deployment's directory and logs. `tests/test_env_switches` uses the same harness for its `NO_COLOR` case.
+deployment's directory and logs. `N4_MODULE_LIBRARY=<file>` runs a library built elsewhere, the Nix
+package's, in place of the suite's own build, whatever the test build's mode; `tools/fetch_bundle` takes
+it too, and names it in the bundle's `build.txt`. `tests/test_env_switches` uses the same harness for
+its `NO_COLOR` case.
+
+## The Nix package
+
+`flake.nix`, in this directory, builds the module with Nix: `packages.<system>.storage-module` for
+x86_64-linux, aarch64-linux and aarch64-darwin, against the SDK of its `logos-core-nim` input
+(`nix/storage-module.nix`):
+
+    nix build 'git+file://<storage checkout>?ref=logos-core-module&dir=logos_module' \
+      --override-input logos-core-nim 'git+file://<core checkout>?ref=master'
+
+- **No `nimble setup` and no SDK install.** Storage's own `nix/default.nix` fetches what `nimble.lock`
+  pins, submodules included, and brings the compiler, cmake and the C++ runtime for LevelDB. Nim 2.2.14
+  comes from core's overlay over core's nixpkgs, which is the commit storage's flake pins.
+- **The flake is in `logos_module/`,** so storage's own files, its root `flake.nix` included, stay
+  upstream's. Its source is still the whole tree. At the lift it becomes the module repository's flake.
+- **Storage's dependencies are fetched when the flake is evaluated.** Upstream's `nix/default.nix` takes
+  them with `builtins.fetchGit` (l.29-34), not as fixed-output derivations, so `nix build` clones them
+  before it builds. Storage is wrapped as it is, so that stays.
+- **A deployment build, with its flags stated in `nix/storage-module.nix`,** not `tools/corebuild.nim`'s,
+  which build the suites' strict libraries: release, refc ([DECISIONS G431]), the kit's export list, its
+  own `NimMain` prefix, no signal handlers. It is **not strict** ([DECISIONS G438]): a destroy that
+  leaves something registered writes one line to stderr, where the suites' library aborts. Storage's
+  `-d:disableMarchNative` comes with it, so the library runs on any CPU of its platform.
+- **Upstream's stand-in git,** which answers every command with `<version>-<commit>`: `library_version`
+  answers that as `version`, and `unknown` as `revision` (below).
+- **The build checks** that `generated/` is what the core input's `lcn-gen` writes (regenerate it when
+  core's generator changes, and move `logos_sdk.pin` with it), runs `lcn-gen lint-callbacks` over `src/`,
+  `generated/` and `tools/` ([DECISIONS G464-G467]), and refuses an output that holds core's
+  strict-destroy or test-hook marker.
+- **Nixpkgs is core's.** When it is not the commit storage's own `flake.lock` pins, evaluation warns and
+  the build goes on.
+- **The output** is laid out as a bundle's: `lib/liblogos_storage_module.{dylib,so}`,
+  `configuration-declaration.cbor` (`tools/declaration.nim`, checked against the kit's roots), and the
+  two schemas.
+- **A flake that runs the module under logosd** takes this one as an input, with
+  `inputs.logos-core-nim.follows` naming its own core input, so the library is built with the SDK of the
+  core that runs it.
+- **The suites run the package's library** with `N4_MODULE_LIBRARY=<package>/lib/liblogos_storage_module.dylib`
+  (`.so` on Linux), as above.
 
 ## The configuration schema is frozen
 
@@ -287,7 +330,12 @@ checks both values before answering ([IMPL]; `versionText` and `revisionText` in
 |---|---|---|
 | a git checkout of storage, with tags | the last tag | the short commit |
 | a git checkout without tags (a fork, a `--no-tags` clone) | `untagged build` | the short commit |
+| the Nix package (storage's stand-in git answers every command with the package version) | `<storage.nimble's version>-<commit>`, the commit's first 8 digits (e.g. `0.5.3-ac3ec274`), or `<version>-dirty` when Nix has no commit for the tree (see below) | `unknown` |
 | no git history (a tree from `git archive`, a tarball, a Nix source, a global Nimble install) | `untagged build` | `unknown` |
+
+Nix has the commit when another flake takes this one as an input, locked by commit, as a flake that
+runs the module under logosd does. It has none for a tree with changes, nor for this flake built
+directly with `--override-input`, which changes its lock: the package then answers `0.5.3-dirty`.
 
 `version` is `untagged build` when storage's text is empty, longer than 64 characters, contains
 whitespace, or starts with git's `fatal:`. `untagged build` is storage's own wording for a build with no

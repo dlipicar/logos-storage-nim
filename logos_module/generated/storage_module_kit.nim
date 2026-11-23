@@ -9060,7 +9060,7 @@ template exportStorageModule*(T: typedesc) =
     ## (DECISIONS G437).
     GC_unref(cast[T](p))
 
-  proc storageModuleKitName(): cstring {.exportc: "logos_storage_module_MODULE_name", dynlib, cdecl, gcsafe, raises: [].} =
+  proc storageModuleKitName(): cstring {.exportc: "logos_storage_module_MODULE_name", dynlib, cdecl, gcsafe, raises: [], lcnNoNimHeap: "a static string".} =
     system.cstring(moduleName)
 
   proc storageModuleKitInit(input: ptr LogosModuleInitInput, outContext: ptr ptr LogosModuleContext): LogosResult {.exportc: "logos_storage_module_MODULE_init", dynlib, cdecl, gcsafe, raises: [].} =
@@ -9075,7 +9075,7 @@ template exportStorageModule*(T: typedesc) =
     let instance {.cursor.} = cast[T](p)
     routeConfinedStorageModule(instance, bare, params, len, inv)
 
-  proc storageModuleKitCallSurface(outLen: ptr csize_t): ptr uint8 {.exportc: "logos_storage_module_MODULE_call_surface", dynlib, cdecl, gcsafe, raises: [].} =
+  proc storageModuleKitCallSurface(outLen: ptr csize_t): ptr uint8 {.exportc: "logos_storage_module_MODULE_call_surface", dynlib, cdecl, gcsafe, raises: [], lcnNoNimHeap: "static bytes".} =
     if outLen != nil:
       outLen[] = csize_t(callSurfaceData.len)
     addr callSurfaceData[0]
@@ -9098,7 +9098,7 @@ template exportStorageModule*(T: typedesc) =
 
   let storageModuleKitAsyncApiData = LogosAsyncProviderApi(abiVersion: AsyncProviderAbiVersion, structSize: csize_t(sizeof(LogosAsyncProviderApi)), submit: storageModuleKitSubmit, requestCancel: storageModuleKitRequestCancel)
 
-  proc storageModuleKitAsyncApi(): ptr LogosAsyncProviderApi {.exportc: "logos_storage_module_MODULE_async_api", dynlib, cdecl, gcsafe, raises: [].} =
+  proc storageModuleKitAsyncApi(): ptr LogosAsyncProviderApi {.exportc: "logos_storage_module_MODULE_async_api", dynlib, cdecl, gcsafe, raises: [], lcnNoNimHeap: "a static descriptor".} =
     unsafeAddr storageModuleKitAsyncApiData
 
   proc storageModuleKitCall0(p0: ptr LogosModuleContext, p1: ptr LogosResponseOwner, p2: ptr logos_storage_Collect_metrics_response_t): LogosResult {.exportc: "logos_storage_module_CALL_storage_Collect_metrics", dynlib, cdecl, gcsafe, raises: [].} =

@@ -29,6 +29,7 @@ export kitbuild
 const
   LibName* = "logos_storage_module"
   ConfigRoot* = "storage.configuration"
+  LibraryVar* = "N4_MODULE_LIBRARY" ## a library built elsewhere (`givenLibrary`)
 
 let storageTree* = currentSourcePath().parentDir.parentDir.parentDir
 
@@ -129,11 +130,29 @@ proc pathsFor(core: string): string =
   if swapped != 1:
     fail("nimble.paths names " & $swapped & " logos_sdk installs, not one")
 
+proc givenLibrary*(): string =
+  ## The library `N4_MODULE_LIBRARY` names, as an absolute path, or "" when it is unset:
+  ## a library built elsewhere, the Nix package's (`nix/storage-module.nix`), which the
+  ## module's runs over core take in place of their own build, whatever their mode. Its
+  ## file name must be the library's.
+  let given = getEnv(LibraryVar)
+  if given.len == 0:
+    return ""
+  result = absolutePath(given)
+  if not fileExists(result):
+    fail(LibraryVar & "=" & given & ": no such file")
+  if extractFilename(result) != DynlibFormat % LibName:
+    fail(LibraryVar & "=" & given & ": not " & (DynlibFormat % LibName))
+
 proc buildModuleLibrary*(core, work: string): (string, string) =
   ## The library, built under `work`, and the storage revision it was built from. The
   ## build is strict (G438) with this program's memory manager and mode. `work` must be
   ## outside this tree: Nim also reads the configuration files of a source's parent
-  ## directories, so a copy inside it would take this tree's `nimble.paths` too.
+  ## directories, so a copy inside it would take this tree's `nimble.paths` too. With
+  ## `N4_MODULE_LIBRARY` set, nothing is built: the library is that one (`givenLibrary`).
+  let given = givenLibrary()
+  if given.len > 0:
+    return (given, storageRevision())
   let work = absolutePath(work)
   if work.isRelativeTo(storageTree):
     fail(work & " is inside the storage tree; build the library outside it")

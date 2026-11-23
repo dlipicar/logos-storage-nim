@@ -234,10 +234,15 @@ proc main() =
       }
     ) & "\n",
   )
+  let library =
+    if givenLibrary().len > 0:
+      LibraryVar & ", " & lib
+    else:
+      "kitbuild, " & kitVariantOf(kitMm) & ", strict destroy"
   writeFile(
     outDir / "build.txt",
     "storage: " & revision & "\ncore: " & commit & "\nnim: " & getCurrentCompilerExe() &
-      "\nlibrary: kitbuild, " & kitVariantOf(kitMm) & ", strict destroy\n",
+      "\nlibrary: " & library & "\n",
   )
   writeFile(outDir / "core-commit", commit & "\n")
   removeDir(work)

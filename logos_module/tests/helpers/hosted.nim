@@ -9,7 +9,8 @@
 ## or orc-release; unset, orc-release for a release test build, else orc: plan §8), the
 ## library by core commit, storage revision and mode. Each is reused while those are the
 ## same; a storage tree with changes rebuilds the library at each run. Builds of other
-## commits or revisions are removed.
+## commits or revisions are removed. `N4_MODULE_LIBRARY` names a library built
+## elsewhere, the Nix package's, which is run in place of that build.
 ##
 ## The daemon configuration (N-6a's model):
 ## - storage_module `hosted_dynamic`, placement `process`, started by the orchestrator, with
@@ -163,7 +164,14 @@ proc prepare*(core: string): Built =
     writeFile(toolsDir / "built", result.core & "\n")
   let libDir = root / libName
   result.library = libDir / (DynlibFormat % LibName)
-  if result.storage.endsWith("-dirty") or not fileExists(libDir / "built"):
+  let given = givenLibrary()
+  if given.len > 0:
+    # A library built elsewhere (`N4_MODULE_LIBRARY`): copied in at each run, with no
+    # `built` mark, so the next run without it builds this tree's own.
+    removeDir(libDir)
+    createDir(libDir)
+    copyFileWithPermissions(given, result.library)
+  elif result.storage.endsWith("-dirty") or not fileExists(libDir / "built"):
     removeDir(libDir)
     createDir(libDir)
     let work = getTempDir() / ("n4-hosted-" & $getCurrentProcessId())
