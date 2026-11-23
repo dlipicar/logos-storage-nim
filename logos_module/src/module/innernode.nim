@@ -408,6 +408,9 @@ proc stop*(
     report.partsError = await noCancel n.server.stopParts()
   report.stopMs = ms(Moment.now() - stopBegan)
 
+  # Logged before the close: a stop that hangs there is visible, and the hosted suite
+  # ends the host at the close by it (plan §7.3).
+  info "storage_module: closing the node"
   let closeBegan = Moment.now()
   try:
     await noCancel n.server.close()
