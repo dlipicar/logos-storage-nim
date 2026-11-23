@@ -29,9 +29,11 @@
 # `<logosCore>/sdk/src`, the line corebuild puts in place of the pinned install.
 #
 # Upstream's stand-in git answers every command with the package version,
-# `<storage.nimble's version>-<the commit's first 8 digits>`, or `-dirty` for a tree with
-# changes. So `library_version` answers that text as `version` and `unknown` as
-# `revision` (README.md, "`library_version` in a build without storage's git history").
+# `<storage.nimble's version>-<the commit's first 8 digits>`, or `-dirty` when Nix has no
+# commit for the tree (a tree with changes, or this flake built with `--override-input`;
+# a flake that takes it as an input has the commit). So `library_version` answers that
+# text as `version` and `unknown` as `revision` (README.md, "`library_version` in a build
+# without storage's git history").
 #
 # The build checks, before it compiles:
 # - that generated/ is what this core's lcn-gen writes from the contract, so a kit from

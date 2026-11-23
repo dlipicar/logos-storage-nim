@@ -330,8 +330,12 @@ checks both values before answering ([IMPL]; `versionText` and `revisionText` in
 |---|---|---|
 | a git checkout of storage, with tags | the last tag | the short commit |
 | a git checkout without tags (a fork, a `--no-tags` clone) | `untagged build` | the short commit |
-| the Nix package (storage's stand-in git answers every command with the package version) | `<storage.nimble's version>-<commit>`, the commit's first 8 digits, or `<version>-dirty` for a tree with changes (e.g. `0.5.3-630ea742`) | `unknown` |
+| the Nix package (storage's stand-in git answers every command with the package version) | `<storage.nimble's version>-<commit>`, the commit's first 8 digits (e.g. `0.5.3-ac3ec274`), or `<version>-dirty` when Nix has no commit for the tree (see below) | `unknown` |
 | no git history (a tree from `git archive`, a tarball, a Nix source, a global Nimble install) | `untagged build` | `unknown` |
+
+Nix has the commit when another flake takes this one as an input, locked by commit, as a flake that
+runs the module under logosd does. It has none for a tree with changes, nor for this flake built
+directly with `--override-input`, which changes its lock: the package then answers `0.5.3-dirty`.
 
 `version` is `untagged build` when storage's text is empty, longer than 64 characters, contains
 whitespace, or starts with git's `fatal:`. `untagged build` is storage's own wording for a build with no
