@@ -10,7 +10,7 @@ import logos_sdk/codegen/common_types
 export nimrt, common_types
 
 const
-  primaryDocument = "; -- metadata --\x0A_module = \"storage_module\"\x0A_implements = [\x0A  h\'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429\',\x0A]\x0A\x0A; storage_module: the Logos Storage node (logos-storage-nim) as a confined kit module\x0A; (plan \xC2\xA73.6; DECISIONS G425, D20 (c), G97, G100). It also implements\x0A; `lcn.storage_fetch` (sdk/docs/STORAGE-FETCH.md; G428): `_implements` names that\x0A; contract\'s root, as the SDK\'s fake provider does, and acceptance fails when the root\x0A; changes and this literal does not.\x0A;\x0A; Shapes: every response is `{ <result> } / { failure: storage.failure }`. Each method\x0A; lists the codes it can give, besides `not-started` (the node is stopped: every method\x0A; that needs it, G97) and `failed` (anything else, with a detail).\x0A;\x0A; Long operations (G100): one Request and its delayed final Response, under\x0A; `_MODULE_async_api`. Their progress is sent as invocation-scoped events to the\x0A; caller\'s subscription alone, at most once per percent and ten per second. The caller\x0A; subscribes before the call; a cancelled call cancels the operation. A file upload or\x0A; download stopped part way leaves no manifest; its blocks expire by TTL.\x0A;\x0A; Sessions (chunked transfers) are bound to the caller\'s identity (`inv.caller()`):\x0A; another caller gets `session-unknown`, as for an id that does not exist; a caller\x0A; with no module-instance view gets `invalid-argument`, \"sessions need a module caller\".\x0A; Ids are 128-bit random, as hex. At most 16 per caller and 256 in all, ended after 10\x0A; minutes idle and with the node.\x0A;\x0A; Paths (plan \xC2\xA73.7, G429, G99) are in this module\'s own namespace, never the caller\'s:\x0A; absolute, without `..`, inside `files.import_roots` (uploads) or `files.export_roots`\x0A; (downloads), compared after resolving symbolic links. Both are empty by default.\x0A;\x0A; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,\x0A; `toggle_private_queries`, `set_advertise`, `remove`, `data_dir`) are ordinary methods;\x0A; the node\'s policy grants them, by method, to the orchestrator and the operator only.\x0A\x0A; -- common types --\x0A\x0Astorage.failure = {\x0A  code: storage.failure_code,\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Astorage.failure_code =\x0A  \"not-started\" / \"stopping\" / \"still-stopping\" / \"unclean-stop\" / \"invalid-cid\" /\x0A  \"not-found\" /\x0A  \"invalid-argument\" / \"session-unknown\" / \"session-limit\" / \"invalid-path\" /\x0A  \"path-not-permitted\" / \"path-unavailable\" / \"quota-exceeded\" / \"mix-not-configured\" /\x0A  \"fetch-running\" / \"timed-out\" / \"unavailable\" / \"failed\"\x0A\x0A; A CID as text, checked by decoding. `lcn.storage_fetch`\'s locator is the only binary\x0A; form.\x0Astorage.cid = tstr .size (1..128)\x0A\x0A; A session id: 128 bits as hex.\x0Astorage.session = tstr .size 32\x0A\x0Astorage.libp2p_peer_id = tstr .size (1..128)\x0A\x0Astorage.multiaddr = tstr .size (1..256)\x0A\x0Astorage.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Astorage.log_level = \"trace\" / \"debug\" / \"info\" / \"notice\" / \"warn\" / \"error\" / \"fatal\"\x0A\x0A; -- the node --\x0A\x0A; Undoes `storage.stop`: on a running node it answers at once; after a stop it builds\x0A; a new node from the instance\'s configuration and answers once it listens. Delayed.\x0A; Codes: `still-stopping` (the previous node\'s Kademlia stop has not ended; retry);\x0A; `unclean-stop` (the previous node\'s stop or close failed; never cleared: the module\x0A; reports the failure, and the instance is released and realized again).\x0Astorage.start_request = {}\x0A\x0Astorage.start_response = { readiness: storage.readiness } / { failure: storage.failure }\x0A\x0A; The declared preparation method (plan \xC2\xA73.8). New transfers answer `stopping`; running\x0A; file transfers and sessions with a call in flight get `drain_ms` (default 30000, at\x0A; most 600000) to finish; the rest are cancelled. Then the node stops. Delayed.\x0A; `discovery_stopped` is false when Kademlia\'s stop had not ended 5 s after the stop\x0A; began. Codes: `invalid-argument`.\x0Astorage.stop_request = {\x0A  ? drain_ms: uint32,\x0A}\x0A\x0Astorage.stop_response =\x0A  { drained: uint32, cancelled: uint32, discovery_stopped: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.status_request = {}\x0A\x0Astorage.status_response =\x0A  { node: \"running\" / \"stopping\" / \"stopped\", readiness: storage.readiness, peers: uint32 } /\x0A  { failure: storage.failure }\x0A\x0Astorage.library_version_request = {}\x0A\x0Astorage.library_version_response =\x0A  { version: tstr .size (1..64), revision: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0Astorage.module_version_request = {}\x0A\x0Astorage.module_version_response =\x0A  { version: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0A; A host path in this module\'s namespace (plan \xC2\xA73.7). Granted to the operator only.\x0Astorage.data_dir_request = {}\x0A\x0Astorage.data_dir_response = { path: tstr .size (1..4096) } / { failure: storage.failure }\x0A\x0Astorage.peer_id_request = {}\x0A\x0Astorage.peer_id_response = { peer_id: storage.libp2p_peer_id } / { failure: storage.failure }\x0A\x0Astorage.spr_request = {}\x0A\x0Astorage.spr_response = { spr: tstr .size (1..2048) } / { failure: storage.failure }\x0A\x0Astorage.routing_peer = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  addrs: [* storage.multiaddr],\x0A  ; Milliseconds since the node last saw the peer.\x0A  last_seen_ms: uint64,\x0A}\x0A\x0Astorage.debug_request = {}\x0A\x0Astorage.debug_response =\x0A  {\x0A    peer_id: storage.libp2p_peer_id,\x0A    addrs: [* storage.multiaddr],\x0A    spr: tstr .size (1..2048),\x0A    routing_table: {\x0A      local: { peer_id: storage.libp2p_peer_id, addrs: [* storage.multiaddr] },\x0A      peers: [* storage.routing_peer],\x0A    },\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.metric_label = {\x0A  name: tstr .size (1..128),\x0A  value: tstr .size (0..256),\x0A}\x0A\x0A; `value` is the decimal text of the metric\'s float (no floats, INTERFACE \xC2\xA71.7).\x0Astorage.metric = {\x0A  name: tstr .size (1..128),\x0A  kind: \"counter\" / \"gauge\" / \"histogram\" / \"summary\",\x0A  help: tstr .size (0..512),\x0A  value: tstr .size (1..64),\x0A  labels: [* storage.metric_label],\x0A}\x0A\x0Astorage.collect_metrics_request = {}\x0A\x0Astorage.collect_metrics_response =\x0A  { metrics: [* storage.metric] } /\x0A  { failure: storage.failure }\x0A\x0A; Changes the level until the next start of the instance (no live reconfiguration).\x0A; Codes: `invalid-argument` (an unknown topic).\x0Astorage.set_log_level_request = {\x0A  level: storage.log_level,\x0A  ? topics: [* { topic: tstr .size (1..64), level: storage.log_level }],\x0A}\x0A\x0Astorage.set_log_level_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-argument`, `timed-out`, `unavailable`.\x0Astorage.connect_request = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  ? addrs: [* storage.multiaddr],\x0A}\x0A\x0Astorage.connect_response = {} / { failure: storage.failure }\x0A\x0A; Codes: `mix-not-configured` (enabling without mix).\x0Astorage.toggle_private_queries_request = {\x0A  enabled: bool,\x0A}\x0A\x0Astorage.toggle_private_queries_response =\x0A  { previous: bool } /\x0A  { failure: storage.failure }\x0A\x0A; -- uploads --\x0A\x0A; Progress, to the calling route alone: `upload_file`, `upload_finalize`.\x0Astorage.upload_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `stopping`, `invalid-path`,\x0A; `path-not-permitted`, `path-unavailable`, `invalid-argument`, `quota-exceeded`.\x0Astorage.upload_file_request = {\x0A  path: tstr .size (1..4096),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0A; `locator` is the object\'s `lcn.storage_fetch` locator, as a catalog gives it.\x0A; `upload_finalize_response` has the same shape: a response is a map or a choice of\x0A; maps written in place, not a name for one.\x0Astorage.upload_file_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `stopping`, `invalid-argument`, `session-limit`.\x0Astorage.upload_init_request = {\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0Astorage.upload_init_response = { session: storage.session } / { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`, `quota-exceeded`.\x0Astorage.upload_chunk_request = {\x0A  session: storage.session,\x0A  data: bstr .size (1..1048576),\x0A}\x0A\x0Astorage.upload_chunk_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `session-unknown`, `quota-exceeded`.\x0Astorage.upload_finalize_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_finalize_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.upload_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_cancel_response = {} / { failure: storage.failure }\x0A\x0A; -- downloads --\x0A\x0A; Progress, to the calling route alone: `download_to_file`.\x0Astorage.download_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Writes a new file (never overwrites). Delayed, with `download_progress_event`. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `invalid-path`, `path-not-permitted`,\x0A; `path-unavailable`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.download_to_file_request = {\x0A  cid: storage.cid,\x0A  path: tstr .size (1..4096),\x0A  ? local: bool,\x0A  ? private: bool,\x0A  ? chunk_size: uint32,\x0A}\x0A\x0Astorage.download_to_file_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; Codes: `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,\x0A; `unavailable`.\x0Astorage.download_init_request = {\x0A  cid: storage.cid,\x0A  ? local: bool,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_init_response =\x0A  { session: storage.session, size: uint64 } /\x0A  { failure: storage.failure }\x0A\x0A; Delayed while blocks arrive. `max` defaults to 1048576. Codes: `session-unknown`,\x0A; `timed-out`, `unavailable`.\x0Astorage.download_chunk_request = {\x0A  session: storage.session,\x0A  ? max: uint32,\x0A}\x0A\x0Astorage.download_chunk_response =\x0A  { data: bstr .size (0..1048576), eof: bool } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.download_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.download_cancel_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-cid`, `not-found`, `mix-not-configured`, `timed-out`,\x0A; `unavailable`.\x0Astorage.download_manifest_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_manifest_response =\x0A  {\x0A    tree_cid: storage.cid,\x0A    dataset_size: uint64,\x0A    block_size: uint32,\x0A    ? filename: tstr .size (1..255),\x0A    ? mimetype: tstr .size (1..255),\x0A  } /\x0A  { failure: storage.failure }\x0A\x0A; -- the store --\x0A\x0A; Codes: `invalid-cid`.\x0Astorage.exists_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.exists_response = { exists: bool } / { failure: storage.failure }\x0A\x0A; A background download into the store. Codes: `stopping`, `invalid-cid`,\x0A; `mix-not-configured`.\x0Astorage.fetch_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.fetch_response = { download_id: uint64 } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found` (no such download).\x0Astorage.fetch_status_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_status_response =\x0A  { blocks_done: uint64, blocks_total: uint64, done: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.fetch_cancel_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_cancel_response = {} / { failure: storage.failure }\x0A\x0A; First ends `lcn.storage_fetch`\'s own unclaimed download of the object. Delayed.\x0A; Codes: `invalid-cid`, `not-found`, `fetch-running` (an operator\'s `storage.fetch` of\x0A; the object runs: cancel it with `storage.fetch_cancel`, then remove).\x0Astorage.remove_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.remove_response = { removed: \"block\" / \"dataset\" } / { failure: storage.failure }\x0A\x0Astorage.space_request = {}\x0A\x0Astorage.space_response =\x0A  {\x0A    total_blocks: uint64,\x0A    quota_max_bytes: uint64,\x0A    quota_used_bytes: uint64,\x0A    quota_reserved_bytes: uint64,\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.manifest_entry = {\x0A  cid: storage.cid,\x0A  tree_cid: storage.cid,\x0A  dataset_size: uint64,\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A}\x0A\x0A; Paged, so a response stays far below 16 MiB. `limit` defaults to 256, at most 1024;\x0A; `next` is the `after` of the next page. Codes: `invalid-cid` (a bad `after`).\x0Astorage.manifests_request = {\x0A  ? after: storage.cid,\x0A  ? limit: uint16,\x0A}\x0A\x0Astorage.manifests_response =\x0A  { manifests: [* storage.manifest_entry], ? next: storage.cid } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.get_advertise_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.get_advertise_response = { advertise: bool } / { failure: storage.failure }\x0A\x0Astorage.set_advertise_request = {\x0A  cid: storage.cid,\x0A  advertise: bool,\x0A}\x0A\x0Astorage.set_advertise_response = {} / { failure: storage.failure }\x0A"
+  primaryDocument = "; -- metadata --\x0A_module = \"storage_module\"\x0A_implements = [\x0A  h\'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429\',\x0A]\x0A\x0A; storage_module: the Logos Storage node (logos-storage-nim) as a confined kit module\x0A; (plan \xC2\xA73.6; DECISIONS G425, D20 (c), G97, G100). It also implements\x0A; `lcn.storage_fetch` (sdk/docs/STORAGE-FETCH.md; G428): `_implements` names that\x0A; contract\'s root, as the SDK\'s fake provider does, and acceptance fails when the root\x0A; changes and this literal does not.\x0A;\x0A; Shapes: every response is `{ <result> } / { failure: storage.failure }`. Each method\x0A; lists the codes it can give, besides `not-started` (the node is stopped: every method\x0A; that needs it, G97) and `failed` (anything else, with a detail).\x0A;\x0A; Long operations (G100): one Request and its delayed final Response, under\x0A; `_MODULE_async_api`. Their progress is sent as invocation-scoped events to the\x0A; caller\'s subscription alone, at most once per percent and ten per second. The caller\x0A; subscribes before the call; a cancelled call cancels the operation. A file upload or\x0A; download stopped part way leaves no manifest; its blocks expire by TTL.\x0A;\x0A; Sessions (chunked transfers) are bound to the caller\'s identity (`inv.caller()`):\x0A; another caller gets `session-unknown`, as for an id that does not exist; a caller\x0A; with no module-instance view gets `invalid-argument`, \"sessions need a module caller\".\x0A; Ids are 128-bit random, as hex. At most 16 per caller and 256 in all, ended after 10\x0A; minutes idle and with the node. A session takes one call at a time: a call while\x0A; another of the same session runs answers `invalid-argument`.\x0A;\x0A; Paths (plan \xC2\xA73.7, G429, G99) are in this module\'s own namespace, never the caller\'s:\x0A; absolute, without `..`, inside `files.import_roots` (uploads) or `files.export_roots`\x0A; (downloads), compared after resolving symbolic links. Both are empty by default.\x0A;\x0A; `private` (G147), on each download method, is false when absent: true moves the whole\x0A; download to mix, its manifest lookup and its blocks. It needs mix enabled with DHT\x0A; proxies (`mix.enabled`, `mix.dht_proxies`), else `mix-not-configured`.\x0A;\x0A; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,\x0A; `set_advertise`, `remove`, `data_dir`) are ordinary methods; the node\'s policy grants\x0A; them, by method, to the orchestrator and the operator only.\x0A\x0A; -- common types --\x0A\x0Astorage.failure = {\x0A  code: storage.failure_code,\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Astorage.failure_code =\x0A  \"not-started\" / \"stopping\" / \"still-stopping\" / \"unclean-stop\" / \"invalid-cid\" /\x0A  \"not-found\" /\x0A  \"invalid-argument\" / \"session-unknown\" / \"session-limit\" / \"invalid-path\" /\x0A  \"path-not-permitted\" / \"path-unavailable\" / \"quota-exceeded\" / \"mix-not-configured\" /\x0A  \"fetch-running\" / \"timed-out\" / \"unavailable\" / \"failed\"\x0A\x0A; A CID as text, checked by decoding. `lcn.storage_fetch`\'s locator is the only binary\x0A; form.\x0Astorage.cid = tstr .size (1..128)\x0A\x0A; A session id: 128 bits as hex.\x0Astorage.session = tstr .size 32\x0A\x0Astorage.libp2p_peer_id = tstr .size (1..128)\x0A\x0Astorage.multiaddr = tstr .size (1..256)\x0A\x0Astorage.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Astorage.log_level = \"trace\" / \"debug\" / \"info\" / \"notice\" / \"warn\" / \"error\" / \"fatal\"\x0A\x0A; -- the node --\x0A\x0A; Undoes `storage.stop`: on a running node it answers at once; after a stop it builds\x0A; a new node from the instance\'s configuration and answers once it listens. Delayed.\x0A; Codes: `still-stopping` (the previous node\'s Kademlia stop has not ended; retry);\x0A; `unclean-stop` (the previous node\'s stop or close failed; never cleared: the module\x0A; reports the failure, and the instance is released and realized again).\x0Astorage.start_request = {}\x0A\x0Astorage.start_response = { readiness: storage.readiness } / { failure: storage.failure }\x0A\x0A; The declared preparation method (plan \xC2\xA73.8). New transfers answer `stopping`; running\x0A; file transfers and sessions with a call in flight get `drain_ms` (default 30000, at\x0A; most 600000) to finish; the rest are cancelled. Then the node stops. Delayed.\x0A; `discovery_stopped` is false when Kademlia\'s stop had not ended 5 s after the stop\x0A; began. Codes: `invalid-argument`.\x0Astorage.stop_request = {\x0A  ? drain_ms: uint32,\x0A}\x0A\x0Astorage.stop_response =\x0A  { drained: uint32, cancelled: uint32, discovery_stopped: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.status_request = {}\x0A\x0Astorage.status_response =\x0A  { node: \"running\" / \"stopping\" / \"stopped\", readiness: storage.readiness, peers: uint32 } /\x0A  { failure: storage.failure }\x0A\x0Astorage.library_version_request = {}\x0A\x0Astorage.library_version_response =\x0A  { version: tstr .size (1..64), revision: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0Astorage.module_version_request = {}\x0A\x0Astorage.module_version_response =\x0A  { version: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0A; A host path in this module\'s namespace (plan \xC2\xA73.7). Granted to the operator only.\x0Astorage.data_dir_request = {}\x0A\x0Astorage.data_dir_response = { path: tstr .size (1..4096) } / { failure: storage.failure }\x0A\x0Astorage.peer_id_request = {}\x0A\x0Astorage.peer_id_response = { peer_id: storage.libp2p_peer_id } / { failure: storage.failure }\x0A\x0Astorage.spr_request = {}\x0A\x0Astorage.spr_response = { spr: tstr .size (1..2048) } / { failure: storage.failure }\x0A\x0Astorage.routing_peer = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  addrs: [* storage.multiaddr],\x0A  ; Milliseconds since the node last saw the peer.\x0A  last_seen_ms: uint64,\x0A}\x0A\x0Astorage.debug_request = {}\x0A\x0Astorage.debug_response =\x0A  {\x0A    peer_id: storage.libp2p_peer_id,\x0A    addrs: [* storage.multiaddr],\x0A    spr: tstr .size (1..2048),\x0A    routing_table: {\x0A      local: { peer_id: storage.libp2p_peer_id, addrs: [* storage.multiaddr] },\x0A      peers: [* storage.routing_peer],\x0A    },\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.metric_label = {\x0A  name: tstr .size (1..128),\x0A  value: tstr .size (0..256),\x0A}\x0A\x0A; `value` is the decimal text of the metric\'s float (no floats, INTERFACE \xC2\xA71.7).\x0Astorage.metric = {\x0A  name: tstr .size (1..128),\x0A  kind: \"counter\" / \"gauge\" / \"histogram\" / \"summary\",\x0A  help: tstr .size (0..512),\x0A  value: tstr .size (1..64),\x0A  labels: [* storage.metric_label],\x0A}\x0A\x0Astorage.collect_metrics_request = {}\x0A\x0Astorage.collect_metrics_response =\x0A  { metrics: [* storage.metric] } /\x0A  { failure: storage.failure }\x0A\x0A; Changes the level until the next start of the instance (no live reconfiguration).\x0A; Codes: `invalid-argument` (an unknown topic).\x0Astorage.set_log_level_request = {\x0A  level: storage.log_level,\x0A  ? topics: [* { topic: tstr .size (1..64), level: storage.log_level }],\x0A}\x0A\x0Astorage.set_log_level_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-argument`, `timed-out`, `unavailable`.\x0Astorage.connect_request = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  ? addrs: [* storage.multiaddr],\x0A}\x0A\x0Astorage.connect_response = {} / { failure: storage.failure }\x0A\x0A; -- uploads --\x0A\x0A; Progress, to the calling route alone: `upload_file`, `upload_finalize`.\x0Astorage.upload_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `stopping`, `invalid-path`,\x0A; `path-not-permitted`, `path-unavailable`, `invalid-argument`, `quota-exceeded`.\x0Astorage.upload_file_request = {\x0A  path: tstr .size (1..4096),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0A; `locator` is the object\'s `lcn.storage_fetch` locator, as a catalog gives it.\x0A; `upload_finalize_response` has the same shape: a response is a map or a choice of\x0A; maps written in place, not a name for one.\x0Astorage.upload_file_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `stopping`, `invalid-argument`, `session-limit`.\x0Astorage.upload_init_request = {\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0Astorage.upload_init_response = { session: storage.session } / { failure: storage.failure }\x0A\x0A; `bytes` is what the session has taken so far, this chunk included. Codes:\x0A; `session-unknown`, `quota-exceeded`.\x0Astorage.upload_chunk_request = {\x0A  session: storage.session,\x0A  data: bstr .size (1..1048576),\x0A}\x0A\x0Astorage.upload_chunk_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `session-unknown`, `quota-exceeded`.\x0Astorage.upload_finalize_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_finalize_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.upload_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_cancel_response = {} / { failure: storage.failure }\x0A\x0A; -- downloads --\x0A\x0A; Progress, to the calling route alone: `download_to_file`.\x0Astorage.download_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Writes a new file (never overwrites). Delayed, with `download_progress_event`. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `invalid-path`, `path-not-permitted`,\x0A; `path-unavailable`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.download_to_file_request = {\x0A  cid: storage.cid,\x0A  path: tstr .size (1..4096),\x0A  ? local: bool,\x0A  ? private: bool,\x0A  ? chunk_size: uint32,\x0A}\x0A\x0Astorage.download_to_file_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; `local`: the store must hold the object\'s manifest (its missing blocks are still\x0A; fetched). Otherwise the manifest is looked up first, within `fetch.lookup_timeout_ms`\x0A; (over mix `fetch.private_lookup_timeout_ms`). Delayed while it is. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,\x0A; `timed-out`, `unavailable`.\x0Astorage.download_init_request = {\x0A  cid: storage.cid,\x0A  ? local: bool,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_init_response =\x0A  { session: storage.session, size: uint64 } /\x0A  { failure: storage.failure }\x0A\x0A; Delayed while blocks arrive. `max` defaults to 1048576. `timed-out` leaves the read\x0A; running, and the next call takes its bytes. At `eof` the session ends. Codes:\x0A; `session-unknown`, `timed-out`, `unavailable`.\x0Astorage.download_chunk_request = {\x0A  session: storage.session,\x0A  ? max: uint32,\x0A}\x0A\x0Astorage.download_chunk_response =\x0A  { data: bstr .size (0..1048576), eof: bool } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.download_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.download_cancel_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-cid`, `not-found`, `mix-not-configured`, `timed-out`,\x0A; `unavailable`.\x0Astorage.download_manifest_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_manifest_response =\x0A  {\x0A    tree_cid: storage.cid,\x0A    dataset_size: uint64,\x0A    block_size: uint32,\x0A    ? filename: tstr .size (1..255),\x0A    ? mimetype: tstr .size (1..255),\x0A  } /\x0A  { failure: storage.failure }\x0A\x0A; -- the store --\x0A\x0A; Codes: `invalid-cid`.\x0Astorage.exists_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.exists_response = { exists: bool } / { failure: storage.failure }\x0A\x0A; A background download into the store, once the object\'s manifest is in hand: from the\x0A; store, or looked up as `download_init` does. Delayed while it is. A download of the\x0A; object that runs already gives its id. Codes: `stopping`, `invalid-cid` (not a\x0A; manifest CID), `not-found`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.fetch_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.fetch_response = { download_id: uint64 } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found` (no such download).\x0Astorage.fetch_status_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_status_response =\x0A  { blocks_done: uint64, blocks_total: uint64, done: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.fetch_cancel_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_cancel_response = {} / { failure: storage.failure }\x0A\x0A; First ends `lcn.storage_fetch`\'s own unclaimed download of the object. Delayed.\x0A; Codes: `invalid-cid`, `not-found`, `fetch-running` (an operator\'s `storage.fetch` of\x0A; the object runs: cancel it with `storage.fetch_cancel`, then remove),\x0A; `invalid-argument` (a block CID of a block that a dataset in the store references:\x0A; storage keeps it until it expires).\x0Astorage.remove_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.remove_response = { removed: \"block\" / \"dataset\" } / { failure: storage.failure }\x0A\x0Astorage.space_request = {}\x0A\x0Astorage.space_response =\x0A  {\x0A    total_blocks: uint64,\x0A    quota_max_bytes: uint64,\x0A    quota_used_bytes: uint64,\x0A    quota_reserved_bytes: uint64,\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.manifest_entry = {\x0A  cid: storage.cid,\x0A  tree_cid: storage.cid,\x0A  dataset_size: uint64,\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A}\x0A\x0A; Paged, so a response stays far below 16 MiB. `limit` defaults to 256, at most 1024;\x0A; `next` is the `after` of the next page. Codes: `invalid-cid` (a bad `after`).\x0Astorage.manifests_request = {\x0A  ? after: storage.cid,\x0A  ? limit: uint16,\x0A}\x0A\x0Astorage.manifests_response =\x0A  { manifests: [* storage.manifest_entry], ? next: storage.cid } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.get_advertise_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.get_advertise_response = { advertise: bool } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.set_advertise_request = {\x0A  cid: storage.cid,\x0A  advertise: bool,\x0A}\x0A\x0Astorage.set_advertise_response = {} / { failure: storage.failure }\x0A"
   interfaceDocuments: array[1, string] = ["; -- metadata --\x0A_interface = \"lcn.storage_fetch\"\x0A\x0A; How a Logos Storage provider serves package objects to the Package Manager\x0A; (DECISIONS G91, G136, G395; PACKAGE MANAGER l.854-858, l.1453-1458).\x0A; sdk/docs/STORAGE-FETCH.md documents it.\x0A\x0A; An LGX source\'s `object` or `provenance_object`, as the catalog gives it.\x0A; Opaque to the Package Manager; each provider documents its encoding.\x0Alcn.storage_fetch.locator = bstr .size (1..4096)\x0A\x0Alcn.storage_fetch.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Alcn.storage_fetch.failure = {\x0A  code: \"invalid-length\" / \"invalid-locator\" / \"not-ready\" / \"unavailable\" / \"out-of-range\",\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Alcn.storage_fetch.stat_object_request = {\x0A  object: lcn.storage_fetch.locator,\x0A}\x0A\x0Alcn.storage_fetch.stat_object_response =\x0A  { size: uint64 } /\x0A  { failure: lcn.storage_fetch.failure }\x0A\x0A; `length` is 1..1048576 by rule (STORAGE-FETCH.md); a schema cannot bound\x0A; an integer outside the prelude aliases (INTERFACE l.446-458).\x0Alcn.storage_fetch.read_object_request = {\x0A  object: lcn.storage_fetch.locator,\x0A  offset: uint64,\x0A  length: uint32,\x0A}\x0A\x0Alcn.storage_fetch.read_object_response =\x0A  { data: bstr .size (0..1048576) } /\x0A  { failure: lcn.storage_fetch.failure }\x0A\x0Alcn.storage_fetch.fetch_readiness_request = {}\x0A\x0Alcn.storage_fetch.fetch_readiness_response = {\x0A  readiness: lcn.storage_fetch.readiness,\x0A}\x0A\x0Alcn.storage_fetch.fetch_readiness_changed_event = {\x0A  readiness: lcn.storage_fetch.readiness,\x0A}\x0A"]
   supportingDocuments: array[0, string] = []
 
@@ -754,26 +754,6 @@ type
     of StorageStopResponseKind.Map_failure:
       arm_Map_failure*: StorageStopResponseARMapFailureMap
 
-  StorageTogglePrivateQueriesRequest* = object
-    enabled*: bool
-
-  StorageTogglePrivateQueriesResponseARMapFailureMap* = object
-    failure*: StorageFailure
-
-  StorageTogglePrivateQueriesResponseARMapPreviousMap* = object
-    previous*: bool
-
-  StorageTogglePrivateQueriesResponseKind* {.pure.} = enum
-    Map_failure
-    Map_previous
-
-  StorageTogglePrivateQueriesResponse* = object
-    case kind*: StorageTogglePrivateQueriesResponseKind
-    of StorageTogglePrivateQueriesResponseKind.Map_failure:
-      arm_Map_failure*: StorageTogglePrivateQueriesResponseARMapFailureMap
-    of StorageTogglePrivateQueriesResponseKind.Map_previous:
-      arm_Map_previous*: StorageTogglePrivateQueriesResponseARMapPreviousMap
-
   StorageUploadCancelRequest* = object
     session*: StorageSession
 
@@ -1459,22 +1439,6 @@ proc stepEncStorageStopResponseARMapFailureMap*(w: var EncWork, src: pointer, ds
 proc stepDecStorageStopResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
 proc stepEncStorageStopResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
 proc stepDecStorageStopResponse*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageTogglePrivateQueriesRequest): CborValue
-proc fromChecked*(T: type StorageTogglePrivateQueriesRequest, v: CborValue): StorageTogglePrivateQueriesRequest
-proc stepEncStorageTogglePrivateQueriesRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageTogglePrivateQueriesRequest*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageTogglePrivateQueriesResponse): CborValue
-proc fromChecked*(T: type StorageTogglePrivateQueriesResponse, v: CborValue): StorageTogglePrivateQueriesResponse
-proc toCbor*(x: StorageTogglePrivateQueriesResponseARMapFailureMap): CborValue
-proc fromChecked*(T: type StorageTogglePrivateQueriesResponseARMapFailureMap, v: CborValue): StorageTogglePrivateQueriesResponseARMapFailureMap
-proc stepEncStorageTogglePrivateQueriesResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageTogglePrivateQueriesResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageTogglePrivateQueriesResponseARMapPreviousMap): CborValue
-proc fromChecked*(T: type StorageTogglePrivateQueriesResponseARMapPreviousMap, v: CborValue): StorageTogglePrivateQueriesResponseARMapPreviousMap
-proc stepEncStorageTogglePrivateQueriesResponseARMapPreviousMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageTogglePrivateQueriesResponseARMapPreviousMap*(w: var DecWork, v: CborValue, dst: pointer)
-proc stepEncStorageTogglePrivateQueriesResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageTogglePrivateQueriesResponse*(w: var DecWork, v: CborValue, dst: pointer)
 proc toCbor*(x: StorageUploadCancelRequest): CborValue
 proc fromChecked*(T: type StorageUploadCancelRequest, v: CborValue): StorageUploadCancelRequest
 proc stepEncStorageUploadCancelRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
@@ -4873,101 +4837,6 @@ proc fromChecked*(T: type StorageStopResponse, v: CborValue): StorageStopRespons
   runDec(stepDecStorageStopResponse, v, addr r)
   r
 
-proc stepEncStorageTogglePrivateQueriesRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageTogglePrivateQueriesRequest](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("enabled")
-  node.entries[k].value = cbor(x.enabled)
-  inc k
-
-proc stepDecStorageTogglePrivateQueriesRequest*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageTogglePrivateQueriesRequest](dst)
-  r[] = StorageTogglePrivateQueriesRequest()
-  r.enabled = asBool(v.lookup("enabled").get)
-
-proc toCbor*(x: StorageTogglePrivateQueriesRequest): CborValue =
-  runEnc(stepEncStorageTogglePrivateQueriesRequest, addr x)
-
-proc fromChecked*(T: type StorageTogglePrivateQueriesRequest, v: CborValue): StorageTogglePrivateQueriesRequest =
-  var r: StorageTogglePrivateQueriesRequest
-  runDec(stepDecStorageTogglePrivateQueriesRequest, v, addr r)
-  r
-
-proc stepEncStorageTogglePrivateQueriesResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageTogglePrivateQueriesResponseARMapFailureMap](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("failure")
-  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
-  inc k
-
-proc stepDecStorageTogglePrivateQueriesResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageTogglePrivateQueriesResponseARMapFailureMap](dst)
-  r[] = StorageTogglePrivateQueriesResponseARMapFailureMap()
-  let f91 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f91, addr r.failure)
-
-proc toCbor*(x: StorageTogglePrivateQueriesResponseARMapFailureMap): CborValue =
-  runEnc(stepEncStorageTogglePrivateQueriesResponseARMapFailureMap, addr x)
-
-proc fromChecked*(T: type StorageTogglePrivateQueriesResponseARMapFailureMap, v: CborValue): StorageTogglePrivateQueriesResponseARMapFailureMap =
-  var r: StorageTogglePrivateQueriesResponseARMapFailureMap
-  runDec(stepDecStorageTogglePrivateQueriesResponseARMapFailureMap, v, addr r)
-  r
-
-proc stepEncStorageTogglePrivateQueriesResponseARMapPreviousMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageTogglePrivateQueriesResponseARMapPreviousMap](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("previous")
-  node.entries[k].value = cbor(x.previous)
-  inc k
-
-proc stepDecStorageTogglePrivateQueriesResponseARMapPreviousMap*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageTogglePrivateQueriesResponseARMapPreviousMap](dst)
-  r[] = StorageTogglePrivateQueriesResponseARMapPreviousMap()
-  r.previous = asBool(v.lookup("previous").get)
-
-proc toCbor*(x: StorageTogglePrivateQueriesResponseARMapPreviousMap): CborValue =
-  runEnc(stepEncStorageTogglePrivateQueriesResponseARMapPreviousMap, addr x)
-
-proc fromChecked*(T: type StorageTogglePrivateQueriesResponseARMapPreviousMap, v: CborValue): StorageTogglePrivateQueriesResponseARMapPreviousMap =
-  var r: StorageTogglePrivateQueriesResponseARMapPreviousMap
-  runDec(stepDecStorageTogglePrivateQueriesResponseARMapPreviousMap, v, addr r)
-  r
-
-proc stepEncStorageTogglePrivateQueriesResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageTogglePrivateQueriesResponse](src)
-  case x.kind
-  of StorageTogglePrivateQueriesResponseKind.Map_failure:
-    w.later(stepEncStorageTogglePrivateQueriesResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
-  of StorageTogglePrivateQueriesResponseKind.Map_previous:
-    w.later(stepEncStorageTogglePrivateQueriesResponseARMapPreviousMap, addr x.arm_Map_previous, addr dst[])
-
-proc stepDecStorageTogglePrivateQueriesResponse*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageTogglePrivateQueriesResponse](dst)
-  case generatedSchema().arm("storage.toggle_private_queries_response#", v)
-  of 0:
-    r[] = StorageTogglePrivateQueriesResponse(kind: StorageTogglePrivateQueriesResponseKind.Map_failure)
-    w.later(stepDecStorageTogglePrivateQueriesResponseARMapFailureMap, v, addr r.arm_Map_failure)
-  of 1:
-    r[] = StorageTogglePrivateQueriesResponse(kind: StorageTogglePrivateQueriesResponseKind.Map_previous)
-    w.later(stepDecStorageTogglePrivateQueriesResponseARMapPreviousMap, v, addr r.arm_Map_previous)
-  else:
-    raiseAssert "a checked value selects a known arm"
-
-proc toCbor*(x: StorageTogglePrivateQueriesResponse): CborValue =
-  runEnc(stepEncStorageTogglePrivateQueriesResponse, addr x)
-
-proc fromChecked*(T: type StorageTogglePrivateQueriesResponse, v: CborValue): StorageTogglePrivateQueriesResponse =
-  var r: StorageTogglePrivateQueriesResponse
-  runDec(stepDecStorageTogglePrivateQueriesResponse, v, addr r)
-  r
-
 proc stepEncStorageUploadCancelRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
   let x {.used.} = cast[ptr StorageUploadCancelRequest](src)
   let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
@@ -5019,8 +4888,8 @@ proc stepEncStorageUploadCancelResponseARMapFailureMap*(w: var EncWork, src: poi
 proc stepDecStorageUploadCancelResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadCancelResponseARMapFailureMap](dst)
   r[] = StorageUploadCancelResponseARMapFailureMap()
-  let f92 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f92, addr r.failure)
+  let f91 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f91, addr r.failure)
 
 proc toCbor*(x: StorageUploadCancelResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadCancelResponseARMapFailureMap, addr x)
@@ -5118,8 +4987,8 @@ proc stepEncStorageUploadChunkResponseARMapFailureMap*(w: var EncWork, src: poin
 proc stepDecStorageUploadChunkResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadChunkResponseARMapFailureMap](dst)
   r[] = StorageUploadChunkResponseARMapFailureMap()
-  let f93 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f93, addr r.failure)
+  let f92 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f92, addr r.failure)
 
 proc toCbor*(x: StorageUploadChunkResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadChunkResponseARMapFailureMap, addr x)
@@ -5182,12 +5051,12 @@ proc stepEncStorageUploadFileRequest*(w: var EncWork, src: pointer, dst: ptr Cbo
 proc stepDecStorageUploadFileRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadFileRequest](dst)
   r[] = StorageUploadFileRequest()
-  let f94 = v.lookup("advertise")
+  let f93 = v.lookup("advertise")
+  if f93.isSome:
+    r.advertise = Opt.some(asBool(f93.get))
+  let f94 = v.lookup("chunk_size")
   if f94.isSome:
-    r.advertise = Opt.some(asBool(f94.get))
-  let f95 = v.lookup("chunk_size")
-  if f95.isSome:
-    r.chunk_size = Opt.some(uint32(f95.get.uint))
+    r.chunk_size = Opt.some(uint32(f94.get.uint))
   r.path = v.lookup("path").get.text
 
 proc toCbor*(x: StorageUploadFileRequest): CborValue =
@@ -5236,8 +5105,8 @@ proc stepEncStorageUploadFileResponseARMapFailureMap*(w: var EncWork, src: point
 proc stepDecStorageUploadFileResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadFileResponseARMapFailureMap](dst)
   r[] = StorageUploadFileResponseARMapFailureMap()
-  let f96 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f96, addr r.failure)
+  let f95 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f95, addr r.failure)
 
 proc toCbor*(x: StorageUploadFileResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadFileResponseARMapFailureMap, addr x)
@@ -5335,8 +5204,8 @@ proc stepEncStorageUploadFinalizeResponseARMapFailureMap*(w: var EncWork, src: p
 proc stepDecStorageUploadFinalizeResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadFinalizeResponseARMapFailureMap](dst)
   r[] = StorageUploadFinalizeResponseARMapFailureMap()
-  let f97 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f97, addr r.failure)
+  let f96 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f96, addr r.failure)
 
 proc toCbor*(x: StorageUploadFinalizeResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadFinalizeResponseARMapFailureMap, addr x)
@@ -5408,18 +5277,18 @@ proc stepEncStorageUploadInitRequest*(w: var EncWork, src: pointer, dst: ptr Cbo
 proc stepDecStorageUploadInitRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadInitRequest](dst)
   r[] = StorageUploadInitRequest()
-  let f98 = v.lookup("advertise")
+  let f97 = v.lookup("advertise")
+  if f97.isSome:
+    r.advertise = Opt.some(asBool(f97.get))
+  let f98 = v.lookup("chunk_size")
   if f98.isSome:
-    r.advertise = Opt.some(asBool(f98.get))
-  let f99 = v.lookup("chunk_size")
+    r.chunk_size = Opt.some(uint32(f98.get.uint))
+  let f99 = v.lookup("filename")
   if f99.isSome:
-    r.chunk_size = Opt.some(uint32(f99.get.uint))
-  let f100 = v.lookup("filename")
+    r.filename = Opt.some(f99.get.text)
+  let f100 = v.lookup("mimetype")
   if f100.isSome:
-    r.filename = Opt.some(f100.get.text)
-  let f101 = v.lookup("mimetype")
-  if f101.isSome:
-    r.mimetype = Opt.some(f101.get.text)
+    r.mimetype = Opt.some(f100.get.text)
 
 proc toCbor*(x: StorageUploadInitRequest): CborValue =
   runEnc(stepEncStorageUploadInitRequest, addr x)
@@ -5441,8 +5310,8 @@ proc stepEncStorageUploadInitResponseARMapFailureMap*(w: var EncWork, src: point
 proc stepDecStorageUploadInitResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadInitResponseARMapFailureMap](dst)
   r[] = StorageUploadInitResponseARMapFailureMap()
-  let f102 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f102, addr r.failure)
+  let f101 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f101, addr r.failure)
 
 proc toCbor*(x: StorageUploadInitResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadInitResponseARMapFailureMap, addr x)
@@ -5522,9 +5391,9 @@ proc stepDecStorageUploadProgressEvent*(w: var DecWork, v: CborValue, dst: point
   let r = cast[ptr StorageUploadProgressEvent](dst)
   r[] = StorageUploadProgressEvent()
   r.bytes = uint64(v.lookup("bytes").get.uint)
-  let f103 = v.lookup("total")
-  if f103.isSome:
-    r.total = Opt.some(uint64(f103.get.uint))
+  let f102 = v.lookup("total")
+  if f102.isSome:
+    r.total = Opt.some(uint64(f102.get.uint))
 
 proc toCbor*(x: StorageUploadProgressEvent): CborValue =
   runEnc(stepEncStorageUploadProgressEvent, addr x)
@@ -5591,11 +5460,11 @@ proc stepEncLcnNSStorageFetchFailure*(w: var EncWork, src: pointer, dst: ptr Cbo
 proc stepDecLcnNSStorageFetchFailure*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchFailure](dst)
   r[] = LcnNSStorageFetchFailure()
-  let f104 = v.lookup("code").get
-  w.later(stepDecLcnNSStorageFetchFailureCodeChoice, f104, addr r.code)
-  let f105 = v.lookup("detail")
-  if f105.isSome:
-    r.detail = Opt.some(f105.get.text)
+  let f103 = v.lookup("code").get
+  w.later(stepDecLcnNSStorageFetchFailureCodeChoice, f103, addr r.code)
+  let f104 = v.lookup("detail")
+  if f104.isSome:
+    r.detail = Opt.some(f104.get.text)
 
 proc toCbor*(x: LcnNSStorageFetchFailure): CborValue =
   runEnc(stepEncLcnNSStorageFetchFailure, addr x)
@@ -5617,8 +5486,8 @@ proc stepEncLcnNSStorageFetchFetchReadinessChangedEvent*(w: var EncWork, src: po
 proc stepDecLcnNSStorageFetchFetchReadinessChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchFetchReadinessChangedEvent](dst)
   r[] = LcnNSStorageFetchFetchReadinessChangedEvent()
-  let f106 = v.lookup("readiness").get
-  w.later(stepDecLcnNSStorageFetchReadiness, f106, addr r.readiness)
+  let f105 = v.lookup("readiness").get
+  w.later(stepDecLcnNSStorageFetchReadiness, f105, addr r.readiness)
 
 proc toCbor*(x: LcnNSStorageFetchFetchReadinessChangedEvent): CborValue =
   runEnc(stepEncLcnNSStorageFetchFetchReadinessChangedEvent, addr x)
@@ -5657,8 +5526,8 @@ proc stepEncLcnNSStorageFetchFetchReadinessResponse*(w: var EncWork, src: pointe
 proc stepDecLcnNSStorageFetchFetchReadinessResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchFetchReadinessResponse](dst)
   r[] = LcnNSStorageFetchFetchReadinessResponse()
-  let f107 = v.lookup("readiness").get
-  w.later(stepDecLcnNSStorageFetchReadiness, f107, addr r.readiness)
+  let f106 = v.lookup("readiness").get
+  w.later(stepDecLcnNSStorageFetchReadiness, f106, addr r.readiness)
 
 proc toCbor*(x: LcnNSStorageFetchFetchReadinessResponse): CborValue =
   runEnc(stepEncLcnNSStorageFetchFetchReadinessResponse, addr x)
@@ -5738,8 +5607,8 @@ proc stepEncLcnNSStorageFetchReadObjectResponseARMapFailureMap*(w: var EncWork, 
 proc stepDecLcnNSStorageFetchReadObjectResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchReadObjectResponseARMapFailureMap](dst)
   r[] = LcnNSStorageFetchReadObjectResponseARMapFailureMap()
-  let f108 = v.lookup("failure").get
-  w.later(stepDecLcnNSStorageFetchFailure, f108, addr r.failure)
+  let f107 = v.lookup("failure").get
+  w.later(stepDecLcnNSStorageFetchFailure, f107, addr r.failure)
 
 proc toCbor*(x: LcnNSStorageFetchReadObjectResponseARMapFailureMap): CborValue =
   runEnc(stepEncLcnNSStorageFetchReadObjectResponseARMapFailureMap, addr x)
@@ -5841,8 +5710,8 @@ proc stepEncLcnNSStorageFetchStatObjectResponseARMapFailureMap*(w: var EncWork, 
 proc stepDecLcnNSStorageFetchStatObjectResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchStatObjectResponseARMapFailureMap](dst)
   r[] = LcnNSStorageFetchStatObjectResponseARMapFailureMap()
-  let f109 = v.lookup("failure").get
-  w.later(stepDecLcnNSStorageFetchFailure, f109, addr r.failure)
+  let f108 = v.lookup("failure").get
+  w.later(stepDecLcnNSStorageFetchFailure, f108, addr r.failure)
 
 proc toCbor*(x: LcnNSStorageFetchStatObjectResponseARMapFailureMap): CborValue =
   runEnc(stepEncLcnNSStorageFetchStatObjectResponseARMapFailureMap, addr x)
@@ -6754,34 +6623,6 @@ proc encode*(x: StorageStopResponse): Result[seq[byte], string] =
 proc decode*(T: type StorageStopResponse, data: openArray[byte]): Result[StorageStopResponse, string] =
   ## One deterministic-CBOR `storage.stop_response` value.
   let v = ?generatedSchema().decodeChecked("storage.stop_response", data)
-  ok(fromChecked(T, v))
-
-proc fromCbor*(T: type StorageTogglePrivateQueriesRequest, v: CborValue): Result[StorageTogglePrivateQueriesRequest, string] =
-  ## A value checked against `storage.toggle_private_queries_request`.
-  ?generatedSchema().check("storage.toggle_private_queries_request", v)
-  ok(fromChecked(T, v))
-
-proc encode*(x: StorageTogglePrivateQueriesRequest): Result[seq[byte], string] =
-  ## Logos deterministic CBOR, checked against `storage.toggle_private_queries_request`.
-  generatedSchema().encodeChecked("storage.toggle_private_queries_request", toCbor(x))
-
-proc decode*(T: type StorageTogglePrivateQueriesRequest, data: openArray[byte]): Result[StorageTogglePrivateQueriesRequest, string] =
-  ## One deterministic-CBOR `storage.toggle_private_queries_request` value.
-  let v = ?generatedSchema().decodeChecked("storage.toggle_private_queries_request", data)
-  ok(fromChecked(T, v))
-
-proc fromCbor*(T: type StorageTogglePrivateQueriesResponse, v: CborValue): Result[StorageTogglePrivateQueriesResponse, string] =
-  ## A value checked against `storage.toggle_private_queries_response`.
-  ?generatedSchema().check("storage.toggle_private_queries_response", v)
-  ok(fromChecked(T, v))
-
-proc encode*(x: StorageTogglePrivateQueriesResponse): Result[seq[byte], string] =
-  ## Logos deterministic CBOR, checked against `storage.toggle_private_queries_response`.
-  generatedSchema().encodeChecked("storage.toggle_private_queries_response", toCbor(x))
-
-proc decode*(T: type StorageTogglePrivateQueriesResponse, data: openArray[byte]): Result[StorageTogglePrivateQueriesResponse, string] =
-  ## One deterministic-CBOR `storage.toggle_private_queries_response` value.
-  let v = ?generatedSchema().decodeChecked("storage.toggle_private_queries_response", data)
   ok(fromChecked(T, v))
 
 proc fromCbor*(T: type StorageUploadCancelRequest, v: CborValue): Result[StorageUploadCancelRequest, string] =

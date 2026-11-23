@@ -5,8 +5,9 @@
 ## N-4.2's part: the configuration, the inner node's start and readiness,
 ## `storage.start` / `stop` / `status`, the info methods, `fetch_readiness`, and
 ## `destroyModule` in §3.8's order. N-4.3's: `lcn.storage_fetch`'s reads, served by
-## `module/fetchserve` (G428), whose bytes go back in each call's own Response. The
-## data methods answer `failed`, "not built", until N-4.4.
+## `module/fetchserve` (G428), whose bytes go back in each call's own Response. N-4.4's:
+## the data methods, over `module/transfers` (file transfers, sessions, the drain) and
+## `module/dataops` (the store), whose bytes too go back in each call's own Response.
 
 {.push raises: [], gcsafe.}
 
@@ -14,6 +15,7 @@ import std/[locks, sets, strutils]
 from std/times import Time
 
 import pkg/chronos
+import pkg/libp2p/cid
 import pkg/libp2p/multiaddress
 import pkg/libp2p/peerid
 import pkg/libp2p/peerinfo
@@ -31,16 +33,17 @@ import pkg/storage/stores/repostore
 
 import ../generated/storage_module_kit
 import ./module/config
+import ./module/dataops
 import ./module/fetchserve
 import ./module/innernode
 import ./module/readiness
+import ./module/transfers
 
 const
   ModuleVersion* = "0.1.0" ## [IMPL] storage_module's own version
   MaxDrain = 600_000'u32 ## `storage.stop`'s `drain_ms` bound (§3.8)
   DefaultDrain = 30_000'u32
   MaxDetail = 256 ## `storage.failure`'s `detail` bound
-  NotBuilt = "not built yet (N-4.4)"
   ExcludedMetrics = ["nim_runtime_info"] ## as libstorage's `storage_get_metrics`
 
 type
@@ -59,6 +62,8 @@ type
     node: InnerNode
     poll: ReadinessPoll
     fetch: FetchServer ## `lcn.storage_fetch`'s reads; one per running inner node
+    transfers: Transfers ## file transfers, sessions, delayed operations; per node
+    data: DataOps ## the store methods; per node
     state: NodeState
     stopping: Future[StopOutcome].Raising([]) ## the `storage.stop` that runs, if any
     destroying: bool
@@ -178,6 +183,10 @@ proc beginReadiness(m: StorageModule) =
   m.poll.start()
   m.fetch =
     FetchServer.new(m.node.server.node, m.node.server.repoStore, m.settings.fetch)
+  m.transfers = Transfers.new(m.node.server.node, m.node.server.repoStore, m.settings)
+  m.data = DataOps.new(
+    m.node.server.node, m.node.server.repoStore, m.settings, m.fetch, m.transfers
+  )
   m.state = NodeState.running
 
 proc startNode(
@@ -208,6 +217,13 @@ proc stopNode(
   ## then the inner node's stop (Kademlia's stop, `StorageServer.stop` and `close`,
   ## then the wait for Kademlia until `budget` from now).
   let began = Moment.now()
+  if not m.transfers.isNil:
+    # After a drain this only joins what it cancelled; otherwise (destroy) every
+    # transfer and delayed operation is cancelled at once.
+    let transfers = m.transfers
+    m.transfers = nil
+    m.data = nil
+    await transfers.close()
   if not m.fetch.isNil:
     let server = m.fetch
     m.fetch = nil
@@ -222,17 +238,26 @@ proc stopNode(
 proc runStop(
     m: StorageModule, drainMs: uint32
 ): Future[StopOutcome] {.async: (raises: []).} =
-  # 1-3: no file transfers exist before N-4.4, so none to drain or cancel. A waiting
-  # `lcn.storage_fetch` read is no transfer: `stopNode` ends it at once, and it answers
-  # `unavailable`, which its consumer retries.
-  discard drainMs
+  # 1-3: new transfers answer `stopping`; running file transfers and sessions with a
+  # call in flight get `drain_ms`; the rest are cancelled, then the delayed
+  # operations. A waiting `lcn.storage_fetch` read is no transfer: `stopNode` ends it at
+  # once, and it answers `unavailable`, which its consumer retries.
+  let counts =
+    if m.transfers.isNil:
+      StopCounts()
+    else:
+      await m.transfers.drain(int64(drainMs).milliseconds)
   let report = await m.stopNode(StopBudget)
   if report.openAfter.len > 0 or not report.kadStopped:
     warn "storage_module: stop left work",
       kadStopped = report.kadStopped,
       openAfter = $report.openAfter,
       totalMs = report.totalMs
-  StopOutcome(drained: 0, cancelled: 0, discoveryStopped: report.kadStopped)
+  StopOutcome(
+    drained: counts.drained,
+    cancelled: counts.cancelled,
+    discoveryStopped: report.kadStopped,
+  )
 
 # Lifecycle ---------------------------------------------------------------------------
 
@@ -269,15 +294,18 @@ proc initModule(
   R.ok(m)
 
 proc destroyModule(m: StorageModule) {.async: (raises: []).} =
-  ## §3.8 without a preparation: end the waiting reads and the module's own downloads
-  ## (file transfers come with N-4.4) and the poll;
+  ## §3.8 without a preparation: cancel every transfer at once, end the waiting reads
+  ## and the module's own downloads, and the poll;
   ## Kademlia's stop, `StorageServer.stop` and `close`; then the wait for Kademlia until
   ## 5 s after destroy began. After a `storage.stop` it only waits out what that stop
   ## left, up to the same point.
   let began = Moment.now()
   m.destroying = true
+  if not m.transfers.isNil:
+    # A stop's drain ends at once: its transfers are cancelled now.
+    await m.transfers.close()
   if not m.stopping.isNil and not m.stopping.finished:
-    discard await m.stopping
+    discard await noCancel(m.stopping)
   let report = await m.stopNode(StopBudget - (Moment.now() - began))
   info "storage_module destroyed",
     hadServer = report.hadServer,
@@ -296,7 +324,7 @@ proc start(
   ## node from the instance's configuration, answering once storage's `start` has.
   type R = StorageStartResponse
   if m.state == NodeState.stopping and not m.stopping.isNil:
-    discard await m.stopping
+    discard await noCancel(m.stopping)
   if m.state == NodeState.stopped:
     let started = await m.startNode()
     if started.isErr:
@@ -328,11 +356,12 @@ proc stop(
   var outcome: StopOutcome
   case m.state
   of NodeState.running:
+    # A cancelled call does not cut the stop short: it runs to its end.
     m.state = NodeState.stopping
     m.stopping = m.runStop(drainMs)
-    outcome = await m.stopping
+    outcome = await noCancel(m.stopping)
   of NodeState.stopping:
-    outcome = await m.stopping
+    outcome = await noCancel(m.stopping)
   of NodeState.stopped:
     outcome = StopOutcome(discoveryStopped: not m.node.stillStopping)
   Result[R, InvocationFailure].ok(
@@ -730,34 +759,438 @@ proc read_object(
 
 # The data methods (N-4.4) ------------------------------------------------------------
 
-template notBuilt(name: untyped, Req, Resp: typedesc) =
-  proc name(m: StorageModule, request: Req): Result[Resp, InvocationFailure] =
-    refuse(Resp, StorageFailureCodeKind.Failed, NotBuilt)
+template refuseWith[R](T: typedesc[R], r: Refusal): untyped =
+  Result[T, InvocationFailure].ok(refusal(T, r.code, r.detail))
 
-notBuilt(connect, StorageConnectRequest, StorageConnectResponse)
-notBuilt(
-  toggle_private_queries, StorageTogglePrivateQueriesRequest,
-  StorageTogglePrivateQueriesResponse,
-)
-notBuilt(upload_file, StorageUploadFileRequest, StorageUploadFileResponse)
-notBuilt(upload_init, StorageUploadInitRequest, StorageUploadInitResponse)
-notBuilt(upload_chunk, StorageUploadChunkRequest, StorageUploadChunkResponse)
-notBuilt(upload_finalize, StorageUploadFinalizeRequest, StorageUploadFinalizeResponse)
-notBuilt(upload_cancel, StorageUploadCancelRequest, StorageUploadCancelResponse)
-notBuilt(download_to_file, StorageDownloadToFileRequest, StorageDownloadToFileResponse)
-notBuilt(download_init, StorageDownloadInitRequest, StorageDownloadInitResponse)
-notBuilt(download_chunk, StorageDownloadChunkRequest, StorageDownloadChunkResponse)
-notBuilt(download_cancel, StorageDownloadCancelRequest, StorageDownloadCancelResponse)
-notBuilt(
-  download_manifest, StorageDownloadManifestRequest, StorageDownloadManifestResponse
-)
-notBuilt(exists, StorageExistsRequest, StorageExistsResponse)
-notBuilt(fetch, StorageFetchRequest, StorageFetchResponse)
-notBuilt(fetch_status, StorageFetchStatusRequest, StorageFetchStatusResponse)
-notBuilt(fetch_cancel, StorageFetchCancelRequest, StorageFetchCancelResponse)
-notBuilt(remove, StorageRemoveRequest, StorageRemoveResponse)
-notBuilt(manifests, StorageManifestsRequest, StorageManifestsResponse)
-notBuilt(get_advertise, StorageGetAdvertiseRequest, StorageGetAdvertiseResponse)
-notBuilt(set_advertise, StorageSetAdvertiseRequest, StorageSetAdvertiseResponse)
+template answer[R](
+    T: typedesc[R], kindName, armName: untyped, value: untyped
+): untyped =
+  Result[T, InvocationFailure].ok(
+    T(kind: typeof(default(T).kind).kindName, armName: value)
+  )
+
+const NodeStopped = "the node is stopped"
+
+proc nodeStopped(m: StorageModule): bool =
+  ## G97: the methods that need the node answer `not-started` while it is stopped or
+  ## stopping. (An `async` handler cannot use `needsNode`: a template's `return` is
+  ## not the handler's.)
+  m.state != NodeState.running or m.node.server.isNil or m.data.isNil
+
+proc transfersStopped(m: StorageModule): bool =
+  ## G97: `not-started` while the node is stopped. During a stop's drain a new
+  ## transfer answers `stopping` (from `Transfers`), and a session the drain holds
+  ## goes on.
+  m.state == NodeState.stopped or m.transfers.isNil or m.data.isNil
+
+proc sessionOwner(inv: Invocation): Result[CallerKey, Refusal] =
+  ## [plan §3.6] A session belongs to its caller's Runtime and module instance. A caller
+  ## with no module-instance view (a system service, or a `_MODULE_dispatch` call, which
+  ## has no caller) cannot open or use one.
+  const NoModule = "sessions need a module caller"
+  let c = inv.caller().valueOr:
+    return err(refusal(StorageFailureCodeKind.Invalid_argument, NoModule))
+  if c.kind != ckModule or c.moduleInstance.isNone:
+    return err(refusal(StorageFailureCodeKind.Invalid_argument, NoModule))
+  ok((runtime: c.runtimeInstance, module: c.moduleInstance.get))
+
+proc uploadProgress(inv: Invocation): PublishProgress =
+  ## [plan §3.6] Invocation-scoped: to the calling route alone.
+  return proc(bytes: uint64, total: Opt[uint64]) {.async: (raises: []).} =
+    let sent =
+      await inv.publishScoped(StorageUploadProgressEvent(bytes: bytes, total: total))
+    if sent.isErr:
+      discard # [IMPL] no delivery guarantee for events (R l.1162)
+
+proc downloadProgress(inv: Invocation): PublishProgress =
+  return proc(bytes: uint64, total: Opt[uint64]) {.async: (raises: []).} =
+    let sent =
+      await inv.publishScoped(StorageDownloadProgressEvent(bytes: bytes, total: total))
+    if sent.isErr:
+      discard
+
+proc callTransport(
+    m: StorageModule, private: Opt[bool]
+): Result[DownloadTransport, Refusal] =
+  m.node.server.node.transportFor(private.get(false))
+
+func locator(cid: Cid): seq[byte] =
+  ## The object's `lcn.storage_fetch` locator: the binary form of its manifest CID (G5).
+  cid.data.buffer
+
+# Uploads
+
+proc upload_file(
+    m: StorageModule, request: StorageUploadFileRequest, inv: Invocation
+): Future[Result[StorageUploadFileResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageUploadFileResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = (
+    await m.transfers.uploadFile(
+      request.path, request.chunk_size, request.advertise.get(true), uploadProgress(inv)
+    )
+  ).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_cid_locator,
+    arm_Map_cid_locator,
+    StorageUploadFileResponseARMapCidLocatorMap(cid: $cid, locator: locator(cid)),
+  )
+
+proc upload_init(
+    m: StorageModule, request: StorageUploadInitRequest, inv: Invocation
+): Future[Result[StorageUploadInitResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageUploadInitResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  let id = m.transfers.uploadInit(
+    owner,
+    request.filename,
+    request.mimetype,
+    request.chunk_size,
+    request.advertise.get(true),
+  ).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_session,
+    arm_Map_session,
+    StorageUploadInitResponseARMapSessionMap(session: id),
+  )
+
+proc upload_chunk(
+    m: StorageModule, request: StorageUploadChunkRequest, inv: Invocation
+): Future[Result[StorageUploadChunkResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageUploadChunkResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  let bytes = (await m.transfers.uploadChunk(owner, request.session, request.data)).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R, Map_bytes, arm_Map_bytes, StorageUploadChunkResponseARMapBytesMap(bytes: bytes)
+  )
+
+proc upload_finalize(
+    m: StorageModule, request: StorageUploadFinalizeRequest, inv: Invocation
+): Future[Result[StorageUploadFinalizeResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageUploadFinalizeResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  let cid = (
+    await m.transfers.uploadFinalize(owner, request.session, uploadProgress(inv))
+  ).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_cid_locator,
+    arm_Map_cid_locator,
+    StorageUploadFinalizeResponseARMapCidLocatorMap(cid: $cid, locator: locator(cid)),
+  )
+
+proc upload_cancel(
+    m: StorageModule, request: StorageUploadCancelRequest, inv: Invocation
+): Future[Result[StorageUploadCancelResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageUploadCancelResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  (await m.transfers.uploadCancel(owner, request.session)).isOkOr:
+    return refuseWith(R, error)
+  answer(R, Map, arm_Map, StorageUploadCancelResponseARMapMap())
+
+# Downloads
+
+proc download_to_file(
+    m: StorageModule, request: StorageDownloadToFileRequest, inv: Invocation
+): Future[Result[StorageDownloadToFileResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageDownloadToFileResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let transport = m.callTransport(request.private).valueOr:
+    return refuseWith(R, error)
+  let bytes = (
+    await m.transfers.downloadToFile(
+      cid,
+      request.path,
+      request.local.get(false),
+      transport,
+      request.chunk_size,
+      downloadProgress(inv),
+    )
+  ).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_bytes,
+    arm_Map_bytes,
+    StorageDownloadToFileResponseARMapBytesMap(bytes: bytes),
+  )
+
+proc download_init(
+    m: StorageModule, request: StorageDownloadInitRequest, inv: Invocation
+): Future[Result[StorageDownloadInitResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageDownloadInitResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let transport = m.callTransport(request.private).valueOr:
+    return refuseWith(R, error)
+  let opened = (
+    await m.transfers.downloadInit(owner, cid, request.local.get(false), transport)
+  ).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_session_size,
+    arm_Map_session_size,
+    StorageDownloadInitResponseARMapSessionSizeMap(
+      session: opened.id, size: opened.size
+    ),
+  )
+
+proc download_chunk(
+    m: StorageModule, request: StorageDownloadChunkRequest, inv: Invocation
+): Future[Result[StorageDownloadChunkResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageDownloadChunkResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  var chunk = (await m.transfers.downloadChunk(owner, request.session, request.max)).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_data_eof,
+    arm_Map_data_eof,
+    StorageDownloadChunkResponseARMapDataEofMap(data: move chunk.data, eof: chunk.eof),
+  )
+
+proc download_cancel(
+    m: StorageModule, request: StorageDownloadCancelRequest, inv: Invocation
+): Future[Result[StorageDownloadCancelResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageDownloadCancelResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let owner = sessionOwner(inv).valueOr:
+    return refuseWith(R, error)
+  (await m.transfers.downloadCancel(owner, request.session)).isOkOr:
+    return refuseWith(R, error)
+  answer(R, Map, arm_Map, StorageDownloadCancelResponseARMapMap())
+
+proc download_manifest(
+    m: StorageModule, request: StorageDownloadManifestRequest, inv: Invocation
+): Future[Result[StorageDownloadManifestResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageDownloadManifestResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let transport = m.callTransport(request.private).valueOr:
+    return refuseWith(R, error)
+  let info = (await m.data.downloadManifest(cid, transport)).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_block_size_dataset_size_tree_cid,
+    arm_Map_block_size_dataset_size_tree_cid,
+    StorageDownloadManifestResponseARMapBlockSizeDatasetSizeTreeCidMap(
+      tree_cid: info.treeCid,
+      dataset_size: info.datasetSize,
+      block_size: info.blockSize,
+      filename: info.filename,
+      mimetype: info.mimetype,
+    ),
+  )
+
+# The store
+
+proc exists(
+    m: StorageModule, request: StorageExistsRequest, inv: Invocation
+): Future[Result[StorageExistsResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageExistsResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let held = (await m.data.exists(cid)).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R, Map_exists, arm_Map_exists, StorageExistsResponseARMapExistsMap(exists: held)
+  )
+
+proc fetch(
+    m: StorageModule, request: StorageFetchRequest, inv: Invocation
+): Future[Result[StorageFetchResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageFetchResponse
+  if m.transfersStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let transport = m.callTransport(request.private).valueOr:
+    return refuseWith(R, error)
+  let id = (await m.data.fetchObject(cid, transport)).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_download_id,
+    arm_Map_download_id,
+    StorageFetchResponseARMapDownloadIdMap(download_id: id),
+  )
+
+proc fetch_status(
+    m: StorageModule, request: StorageFetchStatusRequest
+): Result[StorageFetchStatusResponse, InvocationFailure] =
+  type R = StorageFetchStatusResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let st = m.data.fetchStatus(cid, request.download_id).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_blocks_done_blocks_total_done,
+    arm_Map_blocks_done_blocks_total_done,
+    StorageFetchStatusResponseARMapBlocksDoneBlocksTotalDoneMap(
+      blocks_done: st.blocksDone, blocks_total: st.blocksTotal, done: st.done
+    ),
+  )
+
+proc fetch_cancel(
+    m: StorageModule, request: StorageFetchCancelRequest
+): Result[StorageFetchCancelResponse, InvocationFailure] =
+  type R = StorageFetchCancelResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  m.data.fetchCancel(cid, request.download_id)
+  answer(R, Map, arm_Map, StorageFetchCancelResponseARMapMap())
+
+proc remove(
+    m: StorageModule, request: StorageRemoveRequest, inv: Invocation
+): Future[Result[StorageRemoveResponse, InvocationFailure]] {.async: (raises: []).} =
+  type
+    R = StorageRemoveResponse
+    K = StorageRemoveResponseARMapRemovedRemovedChoiceKind
+
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let removed = (await m.data.remove(cid)).valueOr:
+    return refuseWith(R, error)
+  let kind =
+    case removed
+    of RemovedKind.blockOnly: K.Block
+    of RemovedKind.dataset: K.Dataset
+  answer(
+    R,
+    Map_removed,
+    arm_Map_removed,
+    StorageRemoveResponseARMapRemovedMap(
+      removed: StorageRemoveResponseARMapRemovedRemovedChoice(kind: kind)
+    ),
+  )
+
+proc manifests(
+    m: StorageModule, request: StorageManifestsRequest, inv: Invocation
+): Future[Result[StorageManifestsResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageManifestsResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  var after = Opt.none(Cid)
+  if request.after.isSome:
+    let cid = parseCidText(request.after.get).valueOr:
+      return refuseWith(R, error)
+    after = Opt.some(cid)
+  let page = (await m.data.manifests(after, request.limit)).valueOr:
+    return refuseWith(R, error)
+  var entries: seq[StorageManifestEntry]
+  for e in page.entries:
+    entries.add StorageManifestEntry(
+      cid: e.cid,
+      tree_cid: e.treeCid,
+      dataset_size: e.datasetSize,
+      filename: e.filename,
+      mimetype: e.mimetype,
+    )
+  answer(
+    R,
+    Map_manifests,
+    arm_Map_manifests,
+    StorageManifestsResponseARMapManifestsMap(manifests: entries, next: page.next),
+  )
+
+proc get_advertise(
+    m: StorageModule, request: StorageGetAdvertiseRequest, inv: Invocation
+): Future[Result[StorageGetAdvertiseResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageGetAdvertiseResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let advertised = (await m.data.getAdvertise(cid)).valueOr:
+    return refuseWith(R, error)
+  answer(
+    R,
+    Map_advertise,
+    arm_Map_advertise,
+    StorageGetAdvertiseResponseARMapAdvertiseMap(advertise: advertised),
+  )
+
+proc set_advertise(
+    m: StorageModule, request: StorageSetAdvertiseRequest, inv: Invocation
+): Future[Result[StorageSetAdvertiseResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageSetAdvertiseResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  (await m.data.setAdvertise(cid, request.advertise)).isOkOr:
+    return refuseWith(R, error)
+  answer(R, Map, arm_Map, StorageSetAdvertiseResponseARMapMap())
+
+proc connect(
+    m: StorageModule, request: StorageConnectRequest, inv: Invocation
+): Future[Result[StorageConnectResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageConnectResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  (await m.data.connect(request.peer_id, request.addrs.get(@[]))).isOkOr:
+    return refuseWith(R, error)
+  answer(R, Map, arm_Map, StorageConnectResponseARMapMap())
 
 exportStorageModule(StorageModule)

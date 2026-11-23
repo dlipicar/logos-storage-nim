@@ -109,6 +109,81 @@ The module serves the Package Manager's reads (`src/module/fetchserve.nim`; [DEC
   read answers `not-ready`. `storage.stop` and destroy end waiting reads at once (`unavailable`), and
   until a `storage.start` every read answers `not-ready`.
 
+## The data methods
+
+The `storage.*` methods that move data (`src/module/transfers.nim`, `src/module/dataops.nim`,
+`src/module/paths.nim`; plan §3.6–§3.8, [DECISIONS G429, G99]). Every payload goes in the call's
+own Request or Response, over the caller's route; nothing relays it through the Runtime.
+
+- **Sessions belong to their caller:** its Runtime and module instance. Another caller's call with
+  the id answers `session-unknown`, as for an id that does not exist. A system service, and a call
+  through `_MODULE_dispatch` (which has no caller), cannot open or use one: `invalid-argument`. Ids
+  are 128 random bits, as hex. At most 16 sessions per caller and 256 in all (`session-limit`). A
+  session unused for 10 minutes ends (checked every 30 s). A session takes one call at a time: a call
+  while another of the same session runs answers `invalid-argument`.
+- **Uploads.** `upload_init` starts storage's store at once, and each `upload_chunk` returns once the
+  store has taken its chunk, so at most one chunk waits in a session. Its answer is the bytes the
+  session has taken so far. `upload_finalize` ends the data and waits for the tree and the manifest.
+  `chunk_size` is the block size: a power of two from 4096 to 524288, 65536 by default. Storage says
+  only "Unable to store block" when the store refuses one, so `quota-exceeded` is told from the
+  repository's figures: no room for one more block. An upload that ends any other way (cancelled,
+  idle, stopped) leaves no manifest; its blocks expire by the block TTL.
+- **Downloads.** With `local`, the store must hold the object's manifest; blocks it lacks are still
+  fetched. Without it, the manifest is looked up first, within `fetch.lookup_timeout_ms` (over mix
+  `fetch.private_lookup_timeout_ms`): `timed-out` at the bound, and `not-found` once storage's own ten
+  tries (3 s apart) find nothing. A CID that is not a manifest's is one block, read whole from the
+  store (over mix: `unavailable`, a private download needs a manifest CID). `download_chunk` answers
+  at most `max` bytes (1 MiB, the default and the cap). It waits `fetch.read_timeout_ms` for them (over
+  mix, the private lookup bound plus that), then answers `timed-out` and keeps the read: the next call
+  takes its bytes. At `eof` the session ends.
+- **Paths** name the module's own filesystem namespace, never the caller's ([DECISIONS G99]): absolute,
+  without `..`, inside `files.import_roots` (`upload_file`) or `files.export_roots`
+  (`download_to_file`), compared after resolving symbolic links. Both lists are empty by default, so
+  the path methods are off until the operator names directories. A path outside every root answers
+  `path-not-permitted`, and a missing one is `path-unavailable` only when its nearest existing
+  directory is inside a root: outside, nothing is told about what exists. `download_to_file` creates
+  its target exclusively (`O_EXCL | O_NOFOLLOW`, mode 0600), never overwrites, and removes the file
+  if the download fails or is cancelled. The check and the open are two steps, so **a root must not be
+  writable by anyone the operator does not trust**: a link swapped in between them is followed by an
+  upload's open. On Windows the exclusive create is a check before the open [IMPL].
+- **Progress events** (`upload_progress_event`, `download_progress_event`) go to the calling route
+  alone: invocation-scoped, at most once per percent and ten a second. The last one can fall inside
+  that limit and not be sent; the call's answer says the transfer ended. `bytes` never passes `total`
+  (storage pads an upload's last block).
+- **Advertising.** Uploads advertise by default (`advertise`). A manifest a data method fetches from
+  the network directly is stored with advertising on, as storage's `fetchManifest` stores it; over mix,
+  off. A manifest the store holds keeps its state. `lcn.storage_fetch`'s reads store theirs with
+  advertising off, and a later `storage.fetch` of that object leaves it off. `store.advertise_content`
+  turns storage's advertiser off as a whole.
+- **`storage.fetch`** starts storage's background download once the manifest is in hand, and gives its
+  id. A download of the object over the same transport that runs already gives that id, the module's
+  own for a read included: from then on it is the operator's, and the idle rule and a cancelled read no
+  longer end it. Storage forgets a download once it completes, so `fetch_status` answers from the
+  module's own records, the last 256 finished ones kept. `fetch_cancel` of an unknown download answers
+  `{}`.
+- **`storage.remove`** of a manifest CID removes the dataset. It first ends `lcn.storage_fetch`'s own
+  download of the object (a read waiting on it answers `unavailable`, "the download was ended: the
+  object was removed"). While an operator's `storage.fetch` of it runs, it removes nothing and answers
+  `fetch-running`. A `download_init` session of the object is not ended: the blocks it still reads are
+  fetched again, with no manifest, and expire by the block TTL [IMPL]. Storage keeps a block that a
+  dataset references until it expires, so removing one answers `invalid-argument`.
+- **`manifests`** lists the store's manifests in the order of their CID text, a page at a time: `after`
+  is exclusive, `limit` is 256 by default and at most 1024, and `next` is absent on the last page.
+- **`connect`** with no address looks the peer up first. The whole call is bounded by
+  `fetch.lookup_timeout_ms`: `timed-out`.
+- **`storage.stop`'s drain** (plan §3.8): new transfers answer `stopping`. Idle sessions end at once
+  and count as `cancelled`. File transfers and sessions with a call in flight get `drain_ms`; one whose
+  call ends within it ends and counts as `drained`, and the rest are cancelled ("storage.stop cancelled
+  the transfer"). `_MODULE_destroy` cancels every transfer at once.
+- **Private transfers.** `private` is each download's own choice, false when absent: true moves the
+  whole download to mix, its manifest lookup and its blocks ([DECISIONS G147]). It needs `mix.enabled`
+  and `mix.dht_proxies`, else `mix-not-configured`. (`fetch.private` is the same choice for
+  `lcn.storage_fetch`'s reads.) There is no node-wide toggle: storage dropped its own
+  (`togglePrivateQueries`, upstream `e7269721`), and the module wraps what ships. Private transfers
+  are slow by design: on loopback mix, about 20 s for a one-block object and
+  about 18 KB/s after that (the N-4.1 spike's S7, plan §5.3), since each of a round trip's six hops adds a random
+  delay with a 100 ms mean. A real mix network is slower.
+
 ## `library_version` in a build without storage's git history
 
 `library_version` answers storage's `storageVersion` and `storageRevision` (`storage/conf.nim`). Storage

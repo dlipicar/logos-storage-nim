@@ -126,13 +126,13 @@ suite "storage_module through its C symbols":
     )
     check levelSet.kind == StorageSetLogLevelResponseKind.Map
 
-    # A data method before N-4.4, and a locator that is no CID (STORAGE-FETCH §3:
-    # the locator is checked before availability).
+    # A data method's CID that does not decode (N-4.4), and a locator that is no CID
+    # (STORAGE-FETCH §3: the locator is checked before availability).
     let ex = callOk[StorageExistsResponse](
       ctx, "exists", request(StorageExistsRequest(cid: "zDvZRwzm"))
     )
     check ex.kind == StorageExistsResponseKind.Map_failure
-    check ex.failureOf == StorageFailureCodeKind.Failed
+    check ex.failureOf == StorageFailureCodeKind.Invalid_cid
     let st = callOk[LcnNSStorageFetchStatObjectResponse](
       ctx, "stat_object", request(LcnNSStorageFetchStatObjectRequest(`object`: @[1'u8]))
     )

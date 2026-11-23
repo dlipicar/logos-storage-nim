@@ -34,7 +34,6 @@
     logos_storage_module_CALL_storage_Start;
     logos_storage_module_CALL_storage_Status;
     logos_storage_module_CALL_storage_Stop;
-    logos_storage_module_CALL_storage_Toggle_private_queries;
     logos_storage_module_CALL_storage_Upload_cancel;
     logos_storage_module_CALL_storage_Upload_chunk;
     logos_storage_module_CALL_storage_Upload_file;

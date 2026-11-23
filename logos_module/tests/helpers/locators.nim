@@ -12,6 +12,11 @@ proc cidOver(data: openArray[byte], codec: MultiCodec): Cid =
   let mh = MultiHash.digest("sha2-256", data).get
   Cid.init(CIDv1, codec, mh).get
 
+proc blockCid*(data: openArray[byte]): Cid =
+  ## The CID storage gives a block of `data` (CIDv1, sha2-256): an upload's last block
+  ## is padded to the block size first.
+  cidOver(data, BlockCodec)
+
 proc absentManifestCid*(seed: string): Cid =
   ## A well-formed manifest CID whose bytes nobody holds.
   cidOver(cast[seq[byte]]("n4.3 absent " & seed), ManifestCodec)

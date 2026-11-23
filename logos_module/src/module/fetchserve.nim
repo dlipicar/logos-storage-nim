@@ -238,6 +238,15 @@ proc ownDownloadOf*(s: FetchServer, tree: Cid): Option[uint64] =
       return some(rec[].download.id)
   none(uint64)
 
+proc ownsDownload*(
+    s: FetchServer, tree: Cid, transport: DownloadTransport, id: uint64
+): bool =
+  ## Whether download `id` of `tree` is the module's own unclaimed one (N-4.4's
+  ## `storage.remove`: any other background download is an operator's).
+  s.records.withValue((tree: tree, transport: transport), rec):
+    return rec[].own and not rec[].download.isNil and rec[].download.id == id
+  false
+
 proc viewOf(s: FetchServer, d: ActiveDownload, index: uint64): DownloadView =
   if d.isNil:
     return DownloadView.none

@@ -14,9 +14,10 @@
 ##   held `not-ready`), and blocks that expire under the module through storage's own
 ##   maintenance.
 ##
-## The cases that need `storage.fetch`, `storage.remove`, `get_advertise` or mix (a
-## claimed download, a remove mid-download, fetched manifests not advertised, the
-## private wait end to end, a read bound to its transport) come with N-4.4.
+## The cases that need `storage.fetch`, `storage.remove`, `get_advertise` or mix are
+## test_module_data's (a claimed download, a remove mid-download, fetched manifests not
+## advertised) and test_module_mix's (the private wait end to end, a read bound to its
+## transport).
 ##
 ## Loopback only: every node is `extip:127.0.0.1`, so nothing asks the LAN's router for
 ## anything (the owner's F1).
