@@ -287,9 +287,22 @@ x86_64-linux, aarch64-linux and aarch64-darwin, against the SDK of its `logos-co
   comes from core's overlay over core's nixpkgs, which is the commit storage's flake pins.
 - **The flake is in `logos_module/`,** so storage's own files, its root `flake.nix` included, stay
   upstream's. Its source is still the whole tree. At the lift it becomes the module repository's flake.
-- **The library is built as `tools/corebuild.nim` builds it,** in release: refc, strict destroy, the
-  kit's export list, no signal handlers. Storage's `-d:disableMarchNative` comes with it, so the library
-  runs on any CPU of its platform.
+- **Storage's dependencies are fetched when the flake is evaluated.** Upstream's `nix/default.nix` takes
+  them with `builtins.fetchGit` (l.29-34), not as fixed-output derivations, so `nix build` clones them
+  before it builds. Storage is wrapped as it is, so that stays.
+- **A deployment build, with its flags stated in `nix/storage-module.nix`,** not `tools/corebuild.nim`'s,
+  which build the suites' strict libraries: release, refc ([DECISIONS G431]), the kit's export list, its
+  own `NimMain` prefix, no signal handlers. It is **not strict** ([DECISIONS G438]): a destroy that
+  leaves something registered writes one line to stderr, where the suites' library aborts. Storage's
+  `-d:disableMarchNative` comes with it, so the library runs on any CPU of its platform.
+- **Upstream's stand-in git,** which answers every command with `<version>-<commit>`: `library_version`
+  answers that as `version`, and `unknown` as `revision` (below).
+- **The build checks** that `generated/` is what the core input's `lcn-gen` writes (regenerate it when
+  core's generator changes, and move `logos_sdk.pin` with it), runs `lcn-gen lint-callbacks` over `src/`,
+  `generated/` and `tools/` ([DECISIONS G464-G467]), and refuses an output that holds core's
+  strict-destroy or test-hook marker.
+- **Nixpkgs is core's.** When it is not the commit storage's own `flake.lock` pins, evaluation warns and
+  the build goes on.
 - **The output** is laid out as a bundle's: `lib/liblogos_storage_module.{dylib,so}`,
   `configuration-declaration.cbor` (`tools/declaration.nim`, checked against the kit's roots), and the
   two schemas.
@@ -317,7 +330,7 @@ checks both values before answering ([IMPL]; `versionText` and `revisionText` in
 |---|---|---|
 | a git checkout of storage, with tags | the last tag | the short commit |
 | a git checkout without tags (a fork, a `--no-tags` clone) | `untagged build` | the short commit |
-| the Nix package (its stand-in git has the commit, no tags) | `untagged build` | the short commit, or `unknown` for a tree with changes |
+| the Nix package (storage's stand-in git answers every command with the package version) | `<storage.nimble's version>-<commit>`, the commit's first 8 digits, or `<version>-dirty` for a tree with changes (e.g. `0.5.3-630ea742`) | `unknown` |
 | no git history (a tree from `git archive`, a tarball, a Nix source, a global Nimble install) | `untagged build` | `unknown` |
 
 `version` is `untagged build` when storage's text is empty, longer than 64 characters, contains

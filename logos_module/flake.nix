@@ -16,8 +16,8 @@
   description = "storage_module: Logos Storage as a Logos Core module";
 
   inputs = {
-    # The SDK, Nim's overlay and nixpkgs. The lock names the core commit the package was
-    # checked with.
+    # The SDK, its lcn-gen, Nim's overlay and nixpkgs. The lock names the core commit the
+    # package was checked with, the one logos_sdk.pin names.
     logos-core-nim.url = "git+https://github.com/dlipicar/logos-core-nim?ref=master";
     # Core pins storage's own nixpkgs commit (release-25.11), and its Nim overlay builds
     # the same Nim 2.2.14 storage's flake builds.
@@ -37,6 +37,16 @@
         "aarch64-linux"
         "aarch64-darwin"
       ];
+      # The package is built with core's nixpkgs and Nim, not with the nixpkgs storage's
+      # own flake.lock pins. They are the same commit today; when core moves and they
+      # differ, evaluation says so, and the build goes on (Fable,
+      # tier5-plans/fable-checks/run-both-nix.md).
+      storageNixpkgs = (builtins.fromJSON (builtins.readFile ../flake.lock)).nodes.nixpkgs.locked.rev;
+      usedNixpkgs = nixpkgs.rev or "unknown";
+      checkNixpkgs = nixpkgs.lib.warnIf (usedNixpkgs != storageNixpkgs) (
+        "storage-module: built with logos-core-nim's nixpkgs ${usedNixpkgs}, "
+        + "not storage's own ${storageNixpkgs} (../flake.lock)"
+      );
     in
     {
       packages = nixpkgs.lib.genAttrs systems (
@@ -46,13 +56,13 @@
             inherit system;
             overlays = [ (import "${logos-core-nim}/nix/nim-overlay.nix") ];
           };
-          storage-module = import ./nix/storage-module.nix {
+          storage-module = checkNixpkgs (import ./nix/storage-module.nix {
             inherit pkgs;
             logosCore = logos-core-nim;
             # The tree's root, with its commit: this flake's own directory is
             # logos_module/.
             src = self.sourceInfo;
-          };
+          });
         in
         {
           inherit storage-module;
