@@ -7,11 +7,11 @@
         "nixpkgs-nph": "nixpkgs-nph"
       },
       "locked": {
-        "lastModified": 1795445228,
-        "narHash": "sha256-+xT36NruO8avdaWoWQYmUuHoutQnxMRjn0vGbxs1HUM=",
+        "lastModified": 1795598118,
+        "narHash": "sha256-eABjcU4mp9avjTU7CFNoCnIgh4ZXOkRFC1v8xKA16iM=",
         "ref": "master",
-        "rev": "3c8ea41a7ed3de975c6acd434220d868d6befe92",
-        "revCount": 705,
+        "rev": "b823baa85d5fd556760a7391e031f9b83088ace6",
+        "revCount": 771,
         "type": "git",
         "url": "https://github.com/dlipicar/logos-core-nim"
       },
