@@ -9,6 +9,6 @@
 # compiled against it, and that the lcn-gen link resolves into it.
 #
 # It moves when the SDK does. At the lift it goes, and the lock takes its place.
-core_commit = 3c8ea41a7ed3de975c6acd434220d868d6befe92
+core_commit = b823baa85d5fd556760a7391e031f9b83088ace6
 version = 0.1.0
-install_sha1 = b92d10fa8e057dd66155f57b7f32ef87a3937988
+install_sha1 = b291ce9c31fcdf01cea088fe7069496cb31baf16
