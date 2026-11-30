@@ -3,7 +3,7 @@
 # (`logos-sdk-common` + `logos-sdk-nim`).
 #
 # A flake in logos_module/, so storage's own files, its root flake.nix included, stay
-# upstream's: nothing outside logos_module/ differs from storage's 4fe02344. Its source
+# upstream's: nothing outside logos_module/ differs from storage's v0.6.0 (e614fea3). Its source
 # is still the whole tree, so the package reads storage's sources and nix/default.nix.
 # At the lift it becomes the module repository's root flake.
 #

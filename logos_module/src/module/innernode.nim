@@ -22,7 +22,8 @@ import pkg/chronos
 import pkg/questionable/results
 import pkg/libp2p/peerid
 import pkg/libp2p/routing_record
-from pkg/libp2p/switch import connectedPeers, stop
+from pkg/libp2p/connmanager import PeerEventKind
+from pkg/libp2p/switch import connectedPeers, removePeerEventHandler, stop
 from pkg/libp2p/protocols/kademlia import stop
 from pkg/libp2p/protocols/kademlia/find import lookupCheck
 from pkg/libp2p/protocols/connectivity/autonatv2/service import stop
@@ -40,7 +41,9 @@ import pkg/storage/node
 import pkg/storage/storage
 from pkg/storage/blockexchange/engine/engine import detach
 from pkg/storage/downloadtransport import DownloadTransport
+from pkg/storage/naming/publisher import stop
 from pkg/storage/nat import NatConfig, stop
+from pkg/storage/serviceproviders import stop
 from pkg/storage/stores/maintenance import stop
 from pkg/storage/stores/repostore import stop
 from pkg/storage/utils/fileutils import checkAndCreateDataDir
@@ -249,9 +252,10 @@ proc stopParts(s: StorageServer): Future[string] {.async: (raises: []).} =
   ## failed `start` or a failed `stop` and before `close`. Each one returns at once on
   ## a part that never started or already stopped (Fable, storage-partial-start.md §1;
   ## re-read at each bump). In order:
-  ## 1. maintenance, first: its timer reads the repo store that `close` shuts;
-  ## 2. the NAT mapper, when there is one (none at `extip`);
-  ## 3. mix's transport, then its BlockExchange instance, as storage's `stop` does;
+  ## 1. bootstrap dials, maintenance, name publisher and service providers first:
+  ##    maintenance and namePublisher read the stores that `close` shuts;
+  ## 2. the NAT mapper and hole-punch handler, when present (none at `extip`);
+  ## 3. mix's transport, its BlockExchange instance and its address mapper, as storage's `stop` does;
   ## 4. AutoRelay when it runs, and AutoNAT when there is one;
   ## 5. the switch, raced against `SwitchStopBound`;
   ## 6. the node (its tracked futures and its engine), then the repo store.
@@ -264,12 +268,25 @@ proc stopParts(s: StorageServer): Future[string] {.async: (raises: []).} =
     node = s.node
     switch = node.switch
 
+  if not s.bootstrapDials.isNil:
+    await noCancel s.bootstrapDials.cancelAndWait()
+
   if not s.maintenance.isNil:
     await s.maintenance.stop()
+
+  if not s.namePublisher.isNil:
+    await s.namePublisher.stop()
+
+  if s.serviceProviders.isSome:
+    await s.serviceProviders.get.stop()
 
   if s.natMapper.isSome:
     s.natMapper.get.stop()
 
+  if s.holePunchHandler.isSome:
+    switch.removePeerEventHandler(s.holePunchHandler.get, PeerEventKind.Joined)
+
+  node.discovery.mixPeerTransport = nil
   if not s.mixTransport.isNil:
     try:
       await noCancel s.mixTransport.stop()
@@ -277,6 +294,10 @@ proc stopParts(s: StorageServer): Future[string] {.async: (raises: []).} =
       failures.add "mix transport: " & exc.msg
     await node.engine.detach(DownloadTransport.Mix)
     s.mixTransport = nil
+
+  if not s.mixMapper.isNil:
+    switch.peerInfo.addressMappers.keepItIf(it != s.mixMapper)
+    s.mixMapper = nil
 
   if s.autoRelayService.isSome and s.autoRelayService.get.isRunning:
     try:

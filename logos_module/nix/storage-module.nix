@@ -1,7 +1,7 @@
 # storage_module's Nix package: the module library and its configuration declaration,
 # built against a logos-core-nim's SDK. ../flake.nix only calls this file, so
 # logos_module/ moves to the module's own repository unchanged, and no file outside
-# logos_module/ differs from storage's 4fe02344: the library is upstream's.
+# logos_module/ differs from storage's v0.6.0 (e614fea3): the library is upstream's.
 #
 # Storage's own nix/default.nix does the work up to the build: the dependencies
 # nimble.lock pins, laid out as `nimble setup -l` lays them out; the compiler (Nim 2.2.14

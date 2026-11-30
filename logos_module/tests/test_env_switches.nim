@@ -188,9 +188,10 @@ suite "the switch set's libp2p extensions are registered (S8)":
         names.add(text[at + 2 ..< close])
       at = text.find("(\"", at + 1)
     check names.len >= 3
+    let contentIds = readFile(tree / "storage" / "contentids_exts.nim")
     let mh = MultiHash.digest("sha2-256", [1'u8, 2, 3]).get
     for n in names:
       checkpoint(n)
       check MultiCodec.codec(n) != InvalidMultiCodec
-      if n.startsWith("storage-"):
+      if ("\"" & n & "\"") in contentIds:
         check Cid.init(CIDv1, MultiCodec.codec(n), mh).isOk

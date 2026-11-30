@@ -354,11 +354,10 @@ suite "readiness over a node on loopback":
     await poll.stop()
     discard await node.stop()
 
-  test "a stalled bootstrap node holds the start for one dial timeout, then offline, then the stop":
-    # Storage's `start` waits for its AutoNAT dial to each bootstrap node (L1 dropped,
-    # 2026-11-22): against a holder that accepts and never answers, that is one dial
-    # timeout. The README's startup-deadline note rests on this figure. The stop's
-    # figures are §3.8's against the holder: Kademlia's own dial to it may be in flight.
+  test "a stalled bootstrap node does not block start, then offline, then the stop":
+    # Storage v0.6.0 dials bootstrap nodes asynchronously (`bootstrapDials`) so `start`
+    # returns promptly instead of blocking for one dial timeout. The stop's figures are
+    # §3.8's against the holder: Kademlia's own dial to it may be in flight.
     var
       events: seq[Readiness]
       stalled = startHolder()
@@ -374,7 +373,7 @@ suite "readiness over a node on loopback":
     let startBegan = Moment.now()
     check (await node.start()).isOk
     let startMs = (Moment.now() - startBegan).milliseconds
-    check stalled.accepts >= 1
+    check eventually(stalled.accepts >= 1, timeout = 5_000)
     let poll = ReadinessPoll.new(node, rules(2.seconds, 1.seconds), record, Fast)
     poll.start()
     check eventually(poll.state == Readiness.offline, timeout = 5_000)
@@ -386,6 +385,6 @@ suite "readiness over a node on loopback":
       startMs, " ms; stop total ", report.totalMs, " ms (stop ", report.stopMs,
       ", close ", report.closeMs, "), kad stopped ", report.kadStopped, ", open after ",
       report.openAfter, ", holder accepts ", stalled.accepts
-    check startMs >= 30_000 and startMs < 65_000
+    check startMs < 5_000
     check report.totalMs < 6_000
     stalled.stop()

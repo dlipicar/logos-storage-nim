@@ -14,7 +14,8 @@ import pkg/libp2p/multiaddress
 import pkg/libp2p/peerid
 import pkg/libp2p/routing_record
 import pkg/libp2p/signed_envelope
-import pkg/libp2p_mix/curve25519
+import pkg/libp2p_mix/[curve25519, mix_node]
+import pkg/libp2p_mix_transport/address/parse
 import pkg/questionable/results
 import pkg/stew/[base64, byteutils]
 
@@ -48,7 +49,10 @@ proc mixNode*(dir: string, port: int, keyFile = false): MixNode =
   let (mixPub, _) = loadOrGenerateMixKeys(dir / "mix-identity").tryGet()
   let pid = PeerId.init(key).tryGet()
   let address = MultiAddress.init("/ip4/127.0.0.1/tcp/" & $port).tryGet()
-  let rec = SignedPeerRecord.init(key, PeerRecord.init(pid, @[address])).tryGet()
+  let pubKey = key.getPublicKey().tryGet()
+  let mixAddr = MixPubInfo.init(pid, address, mixPub, pubKey.skkey).toMixAddress().tryGet()
+  let rec =
+    SignedPeerRecord.init(key, PeerRecord.init(pid, @[address, mixAddr])).tryGet()
   MixNode(
     dir: dir,
     port: port,
@@ -56,7 +60,7 @@ proc mixNode*(dir: string, port: int, keyFile = false): MixNode =
     peerId: $pid,
     multiaddr: $address,
     mixPublicKey: byteutils.toHex(fieldElementToBytes(mixPub)),
-    libp2pPublicKey: byteutils.toHex(key.getPublicKey().tryGet().getRawBytes().tryGet()),
+    libp2pPublicKey: byteutils.toHex(pubKey.getRawBytes().tryGet()),
     spr: SprPrefix & Base64Url.encode(rec.encode()),
   )
 
@@ -100,6 +104,7 @@ proc helperArgs*(nodes: openArray[MixNode], i: int, proxy: int): seq[string] =
     "--listen-ip=127.0.0.1",
     "--listen-port=" & $nodes[i].port,
     "--mix-enabled=true",
+    "--dht-proxy-server=true",
     "--mix-pool-json=" & poolJson(nodes.others(i)),
     "--dht-mix-proxy=" & nodes[proxy].spr,
   ]

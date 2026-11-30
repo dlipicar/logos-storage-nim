@@ -120,7 +120,7 @@ suite "storage_module configuration":
     var names: seq[string]
     for name, _ in fieldPairs(default(StorageConf)):
       names.add name
-    check names.len == 44
+    check names.len == 43
     check MappedFields.len + ExcludedFields.len == names.len
     for name in names:
       checkpoint name
@@ -222,6 +222,7 @@ suite "storage_module configuration":
     check string(ours.conf.dataDir) == stateDir("plain")
     check ours.conf.netPrivKeyFile == "key"
     check ours.conf.mixPool == ""
+    check not ours.conf.dhtProxyServer
 
   test "N1: auto without a bootstrap node is refused in the module's words":
     # The default needs none: with no bootstrap node it is extip at loopback.
@@ -406,8 +407,6 @@ suite "storage_module configuration":
     check c.autonatServer and c.isRelayServer
     check c.natScheduleInterval == 1.minutes
     check c.natNumPeersToAsk == 5
-    check c.natMaxQueueSize == 4
-    check c.natMinConfidence == 0.75
     check c.natObservedAddrMinCount == 2
     check c.natMaxRelays == 3
     check c.natPortMappingDiscoverTimeout == 600
@@ -445,9 +444,6 @@ suite "storage_module configuration":
       )
     check ours.importRoots == @["/in"]
     check ours.exportRoots == @["/out"]
-
-    # Storage's 0.6 is the same float.
-    check empty.conf.natMinConfidence == 0.6
 
   test "refusals name the configuration's field":
     let seed = newSpr(4106)

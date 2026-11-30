@@ -10,6 +10,7 @@ import pkg/libp2p/multicodec
 import pkg/questionable/results
 
 import pkg/storage/blocktype
+import pkg/storage/discovery
 import pkg/storage/manifest
 import pkg/storage/node
 import pkg/storage/blockexchange/engine/engine
@@ -55,7 +56,8 @@ proc transportFor*(
   ## enabled and a DHT mix proxy configured; and the mix transport attached.
   if not private:
     return ok(DownloadTransport.Direct)
-  if node.discovery.mixProto.isNil or node.discovery.dhtMixProxies.len == 0 or
+  if node.discovery.mixProto.isNil or node.discovery.mixPeerTransport.isNil or
+      node.discovery.dhtMixProxies.len == 0 or
       node.engine.contextFor(DownloadTransport.Mix).isNil:
     return err(
       refusal(

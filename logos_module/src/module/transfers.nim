@@ -418,7 +418,7 @@ proc openObject(
   ## storage's `retrieve`, with the manifest lookup bounded by the module. A manifest
   ## CID names a dataset: without `local` its manifest is fetched first, then the
   ## stream fetches the blocks the store lacks. With `local` the store must hold the
-  ## manifest (storage's `retrieve`: the blocks it lacks are still fetched). Any other
+  ## manifest and blocks locally (storage v0.6.0 passes `fetchLocal = local`). Any other
   ## CID is one block, which the store must hold: it is read whole, not streamed.
   type R = Result[Opened, Refusal]
   if not isManifestCid(cid):
@@ -445,7 +445,7 @@ proc openObject(
   let m = ?(await t.localManifest(cid))
   let reader = (
     await t.node.retrieve(
-      cid, local = true, advertise = advertiseFor(transport), transport = transport
+      cid, local = local, advertise = advertiseFor(transport), transport = transport
     )
   ).valueOr:
     if error of BlockNotFoundError:

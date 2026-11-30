@@ -47,7 +47,9 @@ const
   DefaultRelayServer* = false
   DefaultNatNumPeersToAsk* = 3'u32
   DefaultNatMaxQueueSize* = 3'u32
-  DefaultNatMinConfidencePermille* = 600'u16 ## storage's 0.6
+    ## Deprecated: storage v0.6.0 removed `natMaxQueueSize`; kept for frozen schema (G480).
+  DefaultNatMinConfidencePermille* = 600'u16
+    ## Deprecated: storage v0.6.0 removed `natMinConfidence`; kept for frozen schema (G480).
   DefaultNatObservedAddrMinReplies* = 1'u32
   DefaultNatMaxRelays* = 2'u32
   DefaultPortMappingDiscoverTimeoutMs* = 500'u32
@@ -79,16 +81,15 @@ const
     "numThreads", "agentString", "repoKind", "storageQuota", "blockTtl",
     "blockMaintenanceInterval", "blockMaintenanceNumberOfBlocks", "blockRetries",
     "advertiseContent", "discoveryTableIpLimit", "discoveryBucketIpLimit",
-    "natScheduleInterval", "natNumPeersToAsk", "natMaxQueueSize", "natMinConfidence",
-    "natObservedAddrMinCount", "natMaxRelays", "natPortMappingDiscoverTimeout",
-    "natPortMappingTimeout", "natPortMappingRecheckPeriod", "autonatServer",
-    "isRelayServer",
+    "natScheduleInterval", "natNumPeersToAsk", "natObservedAddrMinCount",
+    "natMaxRelays", "natPortMappingDiscoverTimeout", "natPortMappingTimeout",
+    "natPortMappingRecheckPeriod", "autonatServer", "isRelayServer",
   ] ## `StorageConf` fields taken from the configuration (plan §3.3's table)
 
   ExcludedFields* = [
     "configFile", "dataDir", "logFile", "metricsEnabled", "metricsAddress",
     "metricsPort", "apiBindAddress", "apiPort", "apiCorsAllowedOrigin",
-    "netPrivKeyFile", "mixPool",
+    "netPrivKeyFile", "mixPool", "dhtProxyServer",
   ] ## `StorageConf` fields that do not cross the boundary (plan §3.3's table)
 
 type
@@ -292,6 +293,7 @@ proc fromConfiguration*(
     apiCorsAllowedOrigin: string.none,
     netPrivKeyFile: KeyFile,
     mixPool: "",
+    dhtProxyServer: false,
     # log: written by the module's own sink (logsink.nim), not by storage's setup
     logLevel: logLevel,
     logFormat:
@@ -311,8 +313,8 @@ proc fromConfiguration*(
     isRelayServer: relayServer,
     natScheduleInterval: natScheduleInterval,
     natNumPeersToAsk: int(tuning.num_peers_to_ask.get(DefaultNatNumPeersToAsk)),
-    natMaxQueueSize: int(tuning.max_queue_size.get(DefaultNatMaxQueueSize)),
-    natMinConfidence: float(minConfidence) / 1000.0,
+    # `tuning.max_queue_size` and `tuning.min_confidence_permille` are accepted for
+    # frozen schema compatibility (G480) and ignored since storage v0.6.0 removed them.
     natObservedAddrMinCount:
       int(tuning.observed_addr_min_replies.get(DefaultNatObservedAddrMinReplies)),
     natMaxRelays: int(tuning.max_relays.get(DefaultNatMaxRelays)),
