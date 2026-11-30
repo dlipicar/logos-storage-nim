@@ -18,10 +18,10 @@
 
 import std/[os, osproc, strutils]
 
-import logos_sdk/commitment
-import logos_sdk/crypto/blake3
-import logos_sdk/iface/accept
-import logos_sdk/kit/rc_types
+import logos_sdk_common/commitment
+import logos_sdk_common/crypto/blake3
+import logos_sdk_common/iface/accept
+import logos_sdk_common/contracts/rc_types
 import logos_sdk/testing/kitbuild
 
 export kitbuild

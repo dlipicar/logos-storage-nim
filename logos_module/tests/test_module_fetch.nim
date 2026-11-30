@@ -35,7 +35,7 @@ import pkg/unittest2
 import pkg/chronos/timer
 import pkg/libp2p/cid
 
-import logos_sdk/testing/testroute
+import logos_sdk_common/testing/testroute
 from logos_sdk/testing/storagefetch import
   FetchFixture, FetchTarget, FetchObject, objectOf, callChecks
 

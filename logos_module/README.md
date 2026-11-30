@@ -276,15 +276,17 @@ its `NO_COLOR` case.
 ## The Nix package
 
 `flake.nix`, in this directory, builds the module with Nix: `packages.<system>.storage-module` for
-x86_64-linux, aarch64-linux and aarch64-darwin, against the SDK of its `logos-core-nim` input
-(`nix/storage-module.nix`):
+x86_64-linux, aarch64-linux and aarch64-darwin, against the split Logos Core SDK inputs
+`logos-sdk-common` and `logos-sdk-nim` (`nix/storage-module.nix`):
 
-    nix build 'git+file://<storage checkout>?ref=logos-core-module&dir=logos_module' \
-      --override-input logos-core-nim 'git+file://<core checkout>?ref=master'
+    nix build 'git+file://<storage checkout>?ref=logos-core-module&dir=logos_module'
 
-- **No `nimble setup` and no SDK install.** Storage's own `nix/default.nix` fetches what `nimble.lock`
-  pins, submodules included, and brings the compiler, cmake and the C++ runtime for LevelDB. Nim 2.2.14
-  comes from core's overlay over core's nixpkgs, which is the commit storage's flake pins.
+- **No `nimble setup` and no SDK install.** Storage's own `nix/default.nix` brings the compiler,
+  cmake and the C++ runtime for LevelDB, and `nix/storage-module.nix` overrides its `configurePhase`
+  to fetch and lay out what `nimble.lock` pins (submodules included) under the G651 dir-name rule
+  (`<name>-rev-<vcsRevision>` for `#`-prefixed revision pins, refusing names outside
+  `[A-Za-z0-9._+-]`, while leaving upstream `nix/default.nix` untouched). Nim 2.2.14 comes from
+  `logos-sdk-common`'s overlay over its nixpkgs, which is the commit storage's flake pins.
 - **The flake is in `logos_module/`,** so storage's own files, its root `flake.nix` included, stay
   upstream's. Its source is still the whole tree. At the lift it becomes the module repository's flake.
 - **Storage's dependencies are fetched when the flake is evaluated.** Upstream's `nix/default.nix` takes

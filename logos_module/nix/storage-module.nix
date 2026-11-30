@@ -52,9 +52,10 @@
 # - storage_module.cddl and storage_module_configuration.cddl.
 {
   pkgs,
-  # The logos-core-nim flake: its sdk/src is the SDK the library is built with, and its
-  # lcn-gen checks the kit.
-  logosCore,
+  # The split SDK flakes: logos-sdk-common (logos_sdk_common, lcn_storage_fetch.cddl) and
+  # logos-sdk-nim (logos_sdk, lcn-gen).
+  logosSdkCommon,
+  logosSdk,
   # Storage's whole tree, with `rev` when it is a clean git checkout (a flake's
   # `sourceInfo`).
   src,
@@ -63,13 +64,58 @@ let
   lib = pkgs.lib;
   hostPlatform = pkgs.stdenv.hostPlatform;
   storage = pkgs.callPackage ../../nix/default.nix { inherit src; };
-  lcnGen = lib.getExe logosCore.packages.${hostPlatform.system}.lcn-gen;
+  lcnGen = lib.getExe logosSdk.packages.${hostPlatform.system}.lcn-gen;
   ext = if hostPlatform.isDarwin then "dylib" else "so";
   exportsFlag =
     if hostPlatform.isDarwin then
       "--passL:-Wl,-exported_symbols_list,logos_module/generated/storage_module_kit.exports"
     else
       "--passL:-Wl,--version-script=logos_module/generated/storage_module_kit.map";
+
+  # [DECISIONS G651; quick-gate end-list item 2] Lay out storage's nimble.lock entries with
+  # core/SDK's safe dir-name rule without modifying upstream's `../../nix/default.nix`:
+  # version-pinned entries keep `<name>-<version>`; revision-pinned entries (`#<rev>`) use
+  # `<name>-rev-<vcsRevision>` so `#` never appears in build/make/cmake paths; any name
+  # outside `[A-Za-z0-9._+-]` fails evaluation.
+  lock = builtins.fromJSON (builtins.readFile ../../nimble.lock);
+  dirNameOf =
+    name: pkg:
+    let
+      d =
+        if lib.hasPrefix "#" pkg.version then
+          "${name}-rev-${pkg.vcsRevision}"
+        else
+          "${name}-${pkg.version}";
+    in
+    if builtins.match "[A-Za-z0-9._+-]+" d == null then
+      throw (
+        "nimble.lock: the directory for ${name}, `${d}`, would hold a character outside "
+        + "[A-Za-z0-9._+-]. Lock it by a plain version or by a revision."
+      )
+    else
+      d;
+  srcDirOf =
+    depSrc:
+    let
+      nimbleFile = lib.findFirst (f: lib.hasSuffix ".nimble" f)
+        (throw "no .nimble file in ${depSrc}")
+        (lib.attrNames (builtins.readDir depSrc));
+      lines = lib.splitString "\n" (builtins.readFile "${depSrc}/${nimbleFile}");
+      found = lib.remove null (
+        map (builtins.match "^[[:space:]]*srcDir[[:space:]]*=[[:space:]]*\"([^\"]*)\".*") lines
+      );
+    in
+    if found == [ ] then "" else "/${lib.head (lib.head found)}";
+  deps = lib.mapAttrs (name: pkg: rec {
+    dirName = dirNameOf name pkg;
+    src = builtins.fetchGit {
+      url = pkg.url;
+      rev = pkg.vcsRevision;
+      allRefs = true;
+      submodules = true;
+    };
+    srcDir = srcDirOf src;
+  }) (removeAttrs lock.packages [ "nim" ]);
 in
 storage.overrideAttrs (old: {
   pname = "storage-module";
@@ -78,29 +124,50 @@ storage.overrideAttrs (old: {
   version = "0.1.0";
   __intentionallyOverridingVersion = true;
 
+  # Override upstream nix/default.nix's configurePhase to apply G651's dirNameOf rule.
+  configurePhase =
+    ''
+      runHook preConfigure
+      export XDG_CACHE_HOME=$TMPDIR
+      mkdir -p nimbledeps/pkgs2
+      echo '--noNimblePath' > nimble.paths
+    ''
+    + lib.concatStrings (
+      lib.mapAttrsToList (_name: dep: ''
+        cp -r ${dep.src} nimbledeps/pkgs2/${dep.dirName}
+        echo "--path:\"$PWD/nimbledeps/pkgs2/${dep.dirName}${dep.srcDir}\"" >> nimble.paths
+      '') deps
+    )
+    + ''
+      chmod -R u+w nimbledeps
+      patchShebangs nimbledeps > /dev/null
+      runHook postConfigure
+    '';
+
   buildPhase = ''
     runHook preBuild
     (
       cd logos_module
       ${lcnGen} kit --confined --async-api \
-        --interface:${logosCore}/sdk/src/logos_sdk/contracts/lcn_storage_fetch.cddl \
+        --interface:${logosSdkCommon}/logos_sdk_common/contracts/lcn_storage_fetch.cddl \
         --configuration:storage_module_configuration.cddl \
         --configuration-root:storage.configuration --out:$TMPDIR/generated \
         storage_module.cddl
       if ! diff -r $TMPDIR/generated generated; then
-        echo "logos_module/generated/ is not what this core's lcn-gen writes: regenerate it" >&2
+        echo "logos_module/generated/ is not what this SDK's lcn-gen writes: regenerate it" >&2
         exit 1
       fi
       ${lcnGen} lint-callbacks --self-test
       ${lcnGen} lint-callbacks src generated tools
     )
     # What `nimble setup -l` also names and storage's own build has no need of: storage
-    # itself, which the module imports as `pkg/storage/…`. Then the SDK.
+    # itself, which the module imports as `pkg/storage/…`. Then the split SDK roots.
     echo "--path:\"$PWD\"" >> nimble.paths
-    echo '--path:"${logosCore}/sdk/src"' >> nimble.paths
+    echo '--path:"${logosSdkCommon}"' >> nimble.paths
+    echo '--path:"${logosSdk}"' >> nimble.paths
     mkdir -p build
     nim c --hints:off --mm:refc -d:release -d:noSignalHandler \
-      --import:logos_sdk/base/hostsignals $NIMFLAGS \
+      --import:logos_sdk_common/base/hostsignals $NIMFLAGS \
       ${exportsFlag} --app:lib --nimMainPrefix:liblogos_storage_module \
       --nimcache:$TMPDIR/nimcache-library -o:build/liblogos_storage_module.${ext} \
       logos_module/src/storage_module.nim

@@ -13,8 +13,8 @@
 
 import std/[atomics, os, strutils]
 import results
-import logos_sdk/abi/[checks, types]
-import logos_sdk/testing/kitruntime
+import logos_sdk_common/abi/[checks, types]
+import logos_sdk_common/testing/kitruntime
 
 import ../../generated/storage_module_types
 

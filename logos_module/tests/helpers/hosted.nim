@@ -33,10 +33,10 @@ import std/[algorithm, json, monotimes, os, osproc, posix, streams, strutils, ti
 
 import pkg/unittest2
 
-import logos_sdk/cbor
-import logos_sdk/codegen/common_types
-import logos_sdk/crypto/blake3
-import logos_sdk/iface/accept
+import logos_sdk_common/cbor
+import logos_sdk_common/codegen/common_types
+import logos_sdk_common/crypto/blake3
+import logos_sdk_common/iface/accept
 
 import ../../tools/corebuild
 

@@ -17,7 +17,7 @@
 import std/[compilesettings, os, strutils]
 
 import pkg/unittest2
-import logos_sdk/testing/lockcheck
+import logos_sdk_common/testing/lockcheck
 
 const
   Module = currentSourcePath.parentDir.parentDir

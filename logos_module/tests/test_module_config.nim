@@ -20,7 +20,7 @@ import pkg/libp2p/signed_envelope
 import pkg/questionable/results
 import pkg/stew/base64
 
-import logos_sdk/cbor
+import logos_sdk_common/cbor
 
 import pkg/storage/rng
 import pkg/storage/utils/natutils

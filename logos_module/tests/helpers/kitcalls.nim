@@ -15,9 +15,9 @@
 import std/[locks, monotimes, os, strutils, times]
 
 import pkg/unittest2
-import logos_sdk/cbor
-import logos_sdk/pins
-import logos_sdk/testing/kitruntime
+import logos_sdk_common/cbor
+import logos_sdk_common/pins
+import logos_sdk_common/testing/kitruntime
 
 import ../../generated/storage_module_kit
 

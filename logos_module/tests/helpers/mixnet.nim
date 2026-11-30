@@ -23,7 +23,7 @@ import pkg/storage/utils/keyutils
 import pkg/storage/utils/mixidentity
 import pkg/storage/utils/spr
 
-import logos_sdk/cbor
+import logos_sdk_common/cbor
 
 type MixNode* = object
   dir*: string ## its data directory

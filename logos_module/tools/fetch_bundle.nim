@@ -36,9 +36,9 @@ import std/[json, os, sequtils, strutils]
 
 import pkg/libp2p/cid
 
-import logos_sdk/cbor
-import logos_sdk/crypto/blake3
-import logos_sdk/kit/rc_types
+import logos_sdk_common/cbor
+import logos_sdk_common/crypto/blake3
+import logos_sdk_common/contracts/rc_types
 
 import ../src/storage_module
 import ../tests/helpers/[datacalls, kitcalls, locators]
