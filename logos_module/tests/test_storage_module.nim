@@ -13,6 +13,7 @@ when not defined(lcnKitStrictDestroy):
 
 import std/[monotimes, os, strutils, times]
 
+import pkg/libp2p/cid
 import pkg/unittest2
 
 from pkg/storage/conf import storageVersion, storageRevision
@@ -89,12 +90,81 @@ suite "storage_module through its C symbols":
       callOk[StorageSpaceResponse](ctx, "space", request(StorageSpaceRequest()))
     check space.arm_Map_quota_max_bytes_quota_reserved_bytes_quota_used_bytes_total_blocks.quota_max_bytes ==
       20'u64 * 1024 * 1024 * 1024
-    let metrics = callOk[StorageCollectMetricsResponse](
-      ctx, "collect_metrics", request(StorageCollectMetricsRequest())
+    let metrics = callOk[LcnNSMetricsSourceCollectMetricsResponse](
+      ctx, "collect_metrics", request(LcnNSMetricsSourceCollectMetricsRequest())
     )
-    check metrics.kind == StorageCollectMetricsResponseKind.Map_metrics
+    check metrics.kind == LcnNSMetricsSourceCollectMetricsResponseKind.Map_metrics
+    var sawStorageMetric = false
     for m in metrics.arm_Map_metrics.metrics:
       check m.name.startsWith("logos_storage_") or not m.name.contains("storage")
+      if m.name.startsWith("logos_storage_"):
+        sawStorageMetric = true
+    check sawStorageMetric
+
+    let om = callOk[LcnNSMetricsSourceCollectOpenMetricsTextResponse](
+      ctx,
+      "collect_open_metrics_text",
+      request(LcnNSMetricsSourceCollectOpenMetricsTextRequest()),
+    )
+    check om.kind == LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_failure
+    check om.arm_Map_failure.failure.code.kind ==
+      LcnNSMetricsSourceFailureCodeChoiceKind.Unavailable
+
+    # Storage Name Service (SNS, v0.6.0): name_is_key, name_publish, name_resolve,
+    # name_resolve_key, name_refresh, name_stop_publishing.
+    let notKey = callOk[StorageNameIsKeyResponse](
+      ctx, "name_is_key", request(StorageNameIsKeyRequest(name_key: "not-a-name-key"))
+    )
+    check notKey.kind == StorageNameIsKeyResponseKind.Map_is_key
+    check not notKey.arm_Map_is_key.is_key
+
+    let publishedCid = $absentManifestCid("sns")
+    let pub = callOk[StorageNamePublishResponse](
+      ctx,
+      "name_publish",
+      request(StorageNamePublishRequest(label: "test-label", cid: publishedCid)),
+    )
+    if pub.kind == StorageNamePublishResponseKind.Map_failure:
+      checkpoint "name_publish failure: code=" & $pub.arm_Map_failure.failure.code.kind &
+        " detail=" & pub.arm_Map_failure.failure.detail.get("")
+    check pub.kind == StorageNamePublishResponseKind.Map_name_key
+    let nameKey = pub.arm_Map_name_key.name_key
+    check nameKey.len > 0
+
+    let isKey = callOk[StorageNameIsKeyResponse](
+      ctx, "name_is_key", request(StorageNameIsKeyRequest(name_key: nameKey))
+    )
+    check isKey.kind == StorageNameIsKeyResponseKind.Map_is_key
+    check isKey.arm_Map_is_key.is_key
+
+    let resolved = callOk[StorageNameResolveResponse](
+      ctx, "name_resolve", request(StorageNameResolveRequest(name_key: nameKey))
+    )
+    check resolved.kind == StorageNameResolveResponseKind.Map
+    if resolved.arm_Map.cid.isSome:
+      check resolved.arm_Map.cid.get == publishedCid
+
+    let resolvedKey = callOk[StorageNameResolveKeyResponse](
+      ctx,
+      "name_resolve_key",
+      request(StorageNameResolveKeyRequest(peer_id: peerId, label: "test-label")),
+    )
+    check resolvedKey.kind == StorageNameResolveKeyResponseKind.Map
+    if resolvedKey.arm_Map.cid.isSome:
+      check resolvedKey.arm_Map.cid.get == publishedCid
+
+    let badRefresh = callOk[StorageNameRefreshResponse](
+      ctx, "name_refresh", request(StorageNameRefreshRequest(name_key: "not-a-name-key"))
+    )
+    check badRefresh.kind == StorageNameRefreshResponseKind.Map_failure
+    check badRefresh.failureOf == StorageFailureCodeKind.Invalid_argument
+
+    let stopPub = callOk[StorageNameStopPublishingResponse](
+      ctx,
+      "name_stop_publishing",
+      request(StorageNameStopPublishingRequest(label: "test-label")),
+    )
+    check stopPub.kind == StorageNameStopPublishingResponseKind.Map
 
     let unknownTopic = callOk[StorageSetLogLevelResponse](
       ctx,

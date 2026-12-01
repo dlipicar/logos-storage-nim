@@ -18,11 +18,11 @@
 
   inputs = {
     # The language-neutral SDK base (Nim overlay, nixpkgs, lcn_storage_fetch.cddl,
-    # logos_sdk_common) and the Nim module-kit SDK (logos_sdk, lcn-gen).
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/f99f545d8ac485f69cb35db4285f9a51cb19c073";
+    # lcn_metrics_source.cddl, logos_sdk_common) and the Nim module-kit SDK (logos_sdk, lcn-gen).
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/1da5c8cf87a5e8f35c05389511dbaa4234d1f1bd";
     logos-sdk-nim = {
       url = "github:logos-co/logos-sdk-nim/bd6c67f7a2ca3abf1c07b9e3be0fbad65a466ed7";
-      inputs.logos-sdk-common.follows = "logos-sdk-common";
+      inputs.nixpkgs.follows = "logos-sdk-common/nixpkgs";
     };
     # Common pins storage's own nixpkgs commit (release-25.11), and its Nim overlay builds
     # the same Nim 2.2.14 storage's flake builds.
@@ -74,6 +74,32 @@
         {
           inherit storage-module;
           default = storage-module;
+        }
+      );
+
+      checks = nixpkgs.lib.genAttrs systems (
+        system:
+        let
+          pkg = self.packages.${system}.storage-module;
+        in
+        {
+          test-storage-module = pkg.overrideAttrs (_old: {
+            pname = "storage-module-test";
+            buildPhase = ''
+              runHook preBuild
+              echo "--path:\"$PWD\"" >> nimble.paths
+              echo '--path:"${logos-sdk-common}"' >> nimble.paths
+              echo '--path:"${logos-sdk-nim}"' >> nimble.paths
+              export HOME=$TMPDIR
+              nim c -r --hints:off --mm:refc -d:release $NIMFLAGS \
+                --nimcache:$TMPDIR/nimcache-test -o:$TMPDIR/test_storage_module \
+                logos_module/tests/test_storage_module.nim
+              runHook postBuild
+            '';
+            installPhase = ''
+              touch $out
+            '';
+          });
         }
       );
     };

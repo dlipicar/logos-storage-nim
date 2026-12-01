@@ -150,6 +150,7 @@ storage.overrideAttrs (old: {
       cd logos_module
       ${lcnGen} kit --confined --async-api \
         --interface:${logosSdkCommon}/logos_sdk_common/contracts/lcn_storage_fetch.cddl \
+        --interface:${logosSdkCommon}/logos_sdk_common/contracts/lcn_metrics_source.cddl \
         --configuration:storage_module_configuration.cddl \
         --configuration-root:storage.configuration --out:$TMPDIR/generated \
         storage_module.cddl

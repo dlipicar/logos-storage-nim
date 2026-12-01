@@ -10,8 +10,8 @@ import logos_sdk_common/codegen/common_types
 export nimrt, common_types
 
 const
-  primaryDocument = "; -- metadata --\x0A_module = \"storage_module\"\x0A_implements = [\x0A  h\'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429\',\x0A]\x0A\x0A; storage_module: the Logos Storage node (logos-storage-nim) as a confined kit module\x0A; (plan \xC2\xA73.6; DECISIONS G425, D20 (c), G97, G100). It also implements\x0A; `lcn.storage_fetch` (sdk/docs/STORAGE-FETCH.md; G428): `_implements` names that\x0A; contract\'s root, as the SDK\'s fake provider does, and acceptance fails when the root\x0A; changes and this literal does not.\x0A;\x0A; Shapes: every response is `{ <result> } / { failure: storage.failure }`. Each method\x0A; lists the codes it can give, besides `not-started` (the node is stopped: every method\x0A; that needs it, G97) and `failed` (anything else, with a detail).\x0A;\x0A; Long operations (G100): one Request and its delayed final Response, under\x0A; `_MODULE_async_api`. Their progress is sent as invocation-scoped events to the\x0A; caller\'s subscription alone, at most once per percent and ten per second. The caller\x0A; subscribes before the call; a cancelled call cancels the operation. A file upload or\x0A; download stopped part way leaves no manifest; its blocks expire by TTL.\x0A;\x0A; Sessions (chunked transfers) are bound to the caller\'s identity (`inv.caller()`):\x0A; another caller gets `session-unknown`, as for an id that does not exist; a caller\x0A; with no module-instance view gets `invalid-argument`, \"sessions need a module caller\".\x0A; Ids are 128-bit random, as hex. At most 16 per caller and 256 in all, ended after 10\x0A; minutes idle and with the node. A session takes one call at a time: a call while\x0A; another of the same session runs answers `invalid-argument`.\x0A;\x0A; Paths (plan \xC2\xA73.7, G429, G99) are in this module\'s own namespace, never the caller\'s:\x0A; absolute, without `..`, inside `files.import_roots` (uploads) or `files.export_roots`\x0A; (downloads), compared after resolving symbolic links. Both are empty by default.\x0A;\x0A; `private` (G147), on each download method, is false when absent: true moves the whole\x0A; download to mix, its manifest lookup and its blocks. It needs mix enabled with DHT\x0A; proxies (`mix.enabled`, `mix.dht_proxies`), else `mix-not-configured`.\x0A;\x0A; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,\x0A; `set_advertise`, `remove`, `data_dir`) are ordinary methods; the node\'s policy grants\x0A; them, by method, to the orchestrator and the operator only.\x0A\x0A; -- common types --\x0A\x0Astorage.failure = {\x0A  code: storage.failure_code,\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Astorage.failure_code =\x0A  \"not-started\" / \"stopping\" / \"still-stopping\" / \"unclean-stop\" / \"invalid-cid\" /\x0A  \"not-found\" /\x0A  \"invalid-argument\" / \"session-unknown\" / \"session-limit\" / \"invalid-path\" /\x0A  \"path-not-permitted\" / \"path-unavailable\" / \"quota-exceeded\" / \"mix-not-configured\" /\x0A  \"fetch-running\" / \"timed-out\" / \"unavailable\" / \"failed\"\x0A\x0A; A CID as text, checked by decoding. `lcn.storage_fetch`\'s locator is the only binary\x0A; form.\x0Astorage.cid = tstr .size (1..128)\x0A\x0A; A session id: 128 bits as hex.\x0Astorage.session = tstr .size 32\x0A\x0Astorage.libp2p_peer_id = tstr .size (1..128)\x0A\x0Astorage.multiaddr = tstr .size (1..256)\x0A\x0Astorage.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Astorage.log_level = \"trace\" / \"debug\" / \"info\" / \"notice\" / \"warn\" / \"error\" / \"fatal\"\x0A\x0A; -- the node --\x0A\x0A; Undoes `storage.stop`: on a running node it answers at once; after a stop it builds\x0A; a new node from the instance\'s configuration and answers once it listens. Delayed.\x0A; Codes: `still-stopping` (the previous node\'s Kademlia stop has not ended; retry);\x0A; `unclean-stop` (the previous node\'s stop or close failed; never cleared: the module\x0A; reports the failure, and the instance is released and realized again).\x0Astorage.start_request = {}\x0A\x0Astorage.start_response = { readiness: storage.readiness } / { failure: storage.failure }\x0A\x0A; The declared preparation method (plan \xC2\xA73.8). New transfers answer `stopping`; running\x0A; file transfers and sessions with a call in flight get `drain_ms` (default 30000, at\x0A; most 600000) to finish; the rest are cancelled. Then the node stops. Delayed.\x0A; `discovery_stopped` is false when Kademlia\'s stop had not ended 5 s after the stop\x0A; began. Codes: `invalid-argument`.\x0Astorage.stop_request = {\x0A  ? drain_ms: uint32,\x0A}\x0A\x0Astorage.stop_response =\x0A  { drained: uint32, cancelled: uint32, discovery_stopped: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.status_request = {}\x0A\x0Astorage.status_response =\x0A  { node: \"running\" / \"stopping\" / \"stopped\", readiness: storage.readiness, peers: uint32 } /\x0A  { failure: storage.failure }\x0A\x0Astorage.library_version_request = {}\x0A\x0Astorage.library_version_response =\x0A  { version: tstr .size (1..64), revision: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0Astorage.module_version_request = {}\x0A\x0Astorage.module_version_response =\x0A  { version: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0A; A host path in this module\'s namespace (plan \xC2\xA73.7). Granted to the operator only.\x0Astorage.data_dir_request = {}\x0A\x0Astorage.data_dir_response = { path: tstr .size (1..4096) } / { failure: storage.failure }\x0A\x0Astorage.peer_id_request = {}\x0A\x0Astorage.peer_id_response = { peer_id: storage.libp2p_peer_id } / { failure: storage.failure }\x0A\x0Astorage.spr_request = {}\x0A\x0Astorage.spr_response = { spr: tstr .size (1..2048) } / { failure: storage.failure }\x0A\x0Astorage.routing_peer = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  addrs: [* storage.multiaddr],\x0A  ; Milliseconds since the node last saw the peer.\x0A  last_seen_ms: uint64,\x0A}\x0A\x0Astorage.debug_request = {}\x0A\x0Astorage.debug_response =\x0A  {\x0A    peer_id: storage.libp2p_peer_id,\x0A    addrs: [* storage.multiaddr],\x0A    spr: tstr .size (1..2048),\x0A    routing_table: {\x0A      local: { peer_id: storage.libp2p_peer_id, addrs: [* storage.multiaddr] },\x0A      peers: [* storage.routing_peer],\x0A    },\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.metric_label = {\x0A  name: tstr .size (1..128),\x0A  value: tstr .size (0..256),\x0A}\x0A\x0A; `value` is the decimal text of the metric\'s float (no floats, INTERFACE \xC2\xA71.7).\x0Astorage.metric = {\x0A  name: tstr .size (1..128),\x0A  kind: \"counter\" / \"gauge\" / \"histogram\" / \"summary\",\x0A  help: tstr .size (0..512),\x0A  value: tstr .size (1..64),\x0A  labels: [* storage.metric_label],\x0A}\x0A\x0Astorage.collect_metrics_request = {}\x0A\x0Astorage.collect_metrics_response =\x0A  { metrics: [* storage.metric] } /\x0A  { failure: storage.failure }\x0A\x0A; Changes the level until the next start of the instance (no live reconfiguration).\x0A; Codes: `invalid-argument` (an unknown topic).\x0Astorage.set_log_level_request = {\x0A  level: storage.log_level,\x0A  ? topics: [* { topic: tstr .size (1..64), level: storage.log_level }],\x0A}\x0A\x0Astorage.set_log_level_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-argument`, `timed-out`, `unavailable`.\x0Astorage.connect_request = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  ? addrs: [* storage.multiaddr],\x0A}\x0A\x0Astorage.connect_response = {} / { failure: storage.failure }\x0A\x0A; -- uploads --\x0A\x0A; Progress, to the calling route alone: `upload_file`, `upload_finalize`.\x0Astorage.upload_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `stopping`, `invalid-path`,\x0A; `path-not-permitted`, `path-unavailable`, `invalid-argument`, `quota-exceeded`.\x0Astorage.upload_file_request = {\x0A  path: tstr .size (1..4096),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0A; `locator` is the object\'s `lcn.storage_fetch` locator, as a catalog gives it.\x0A; `upload_finalize_response` has the same shape: a response is a map or a choice of\x0A; maps written in place, not a name for one.\x0Astorage.upload_file_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `stopping`, `invalid-argument`, `session-limit`.\x0Astorage.upload_init_request = {\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0Astorage.upload_init_response = { session: storage.session } / { failure: storage.failure }\x0A\x0A; `bytes` is what the session has taken so far, this chunk included. Codes:\x0A; `session-unknown`, `quota-exceeded`.\x0Astorage.upload_chunk_request = {\x0A  session: storage.session,\x0A  data: bstr .size (1..1048576),\x0A}\x0A\x0Astorage.upload_chunk_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `session-unknown`, `quota-exceeded`.\x0Astorage.upload_finalize_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_finalize_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.upload_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_cancel_response = {} / { failure: storage.failure }\x0A\x0A; -- downloads --\x0A\x0A; Progress, to the calling route alone: `download_to_file`.\x0Astorage.download_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Writes a new file (never overwrites). Delayed, with `download_progress_event`. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `invalid-path`, `path-not-permitted`,\x0A; `path-unavailable`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.download_to_file_request = {\x0A  cid: storage.cid,\x0A  path: tstr .size (1..4096),\x0A  ? local: bool,\x0A  ? private: bool,\x0A  ? chunk_size: uint32,\x0A}\x0A\x0Astorage.download_to_file_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; `local`: the store must hold the object\'s manifest (its missing blocks are still\x0A; fetched). Otherwise the manifest is looked up first, within `fetch.lookup_timeout_ms`\x0A; (over mix `fetch.private_lookup_timeout_ms`). Delayed while it is. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,\x0A; `timed-out`, `unavailable`.\x0Astorage.download_init_request = {\x0A  cid: storage.cid,\x0A  ? local: bool,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_init_response =\x0A  { session: storage.session, size: uint64 } /\x0A  { failure: storage.failure }\x0A\x0A; Delayed while blocks arrive. `max` defaults to 1048576. `timed-out` leaves the read\x0A; running, and the next call takes its bytes. At `eof` the session ends. Codes:\x0A; `session-unknown`, `timed-out`, `unavailable`.\x0Astorage.download_chunk_request = {\x0A  session: storage.session,\x0A  ? max: uint32,\x0A}\x0A\x0Astorage.download_chunk_response =\x0A  { data: bstr .size (0..1048576), eof: bool } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.download_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.download_cancel_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-cid`, `not-found`, `mix-not-configured`, `timed-out`,\x0A; `unavailable`.\x0Astorage.download_manifest_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_manifest_response =\x0A  {\x0A    tree_cid: storage.cid,\x0A    dataset_size: uint64,\x0A    block_size: uint32,\x0A    ? filename: tstr .size (1..255),\x0A    ? mimetype: tstr .size (1..255),\x0A  } /\x0A  { failure: storage.failure }\x0A\x0A; -- the store --\x0A\x0A; Codes: `invalid-cid`.\x0Astorage.exists_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.exists_response = { exists: bool } / { failure: storage.failure }\x0A\x0A; A background download into the store, once the object\'s manifest is in hand: from the\x0A; store, or looked up as `download_init` does. Delayed while it is. A download of the\x0A; object that runs already gives its id. Codes: `stopping`, `invalid-cid` (not a\x0A; manifest CID), `not-found`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.fetch_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.fetch_response = { download_id: uint64 } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found` (no such download).\x0Astorage.fetch_status_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_status_response =\x0A  { blocks_done: uint64, blocks_total: uint64, done: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.fetch_cancel_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_cancel_response = {} / { failure: storage.failure }\x0A\x0A; First ends `lcn.storage_fetch`\'s own unclaimed download of the object. Delayed.\x0A; Codes: `invalid-cid`, `not-found`, `fetch-running` (an operator\'s `storage.fetch` of\x0A; the object runs: cancel it with `storage.fetch_cancel`, then remove),\x0A; `invalid-argument` (a block CID of a block that a dataset in the store references:\x0A; storage keeps it until it expires).\x0Astorage.remove_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.remove_response = { removed: \"block\" / \"dataset\" } / { failure: storage.failure }\x0A\x0Astorage.space_request = {}\x0A\x0Astorage.space_response =\x0A  {\x0A    total_blocks: uint64,\x0A    quota_max_bytes: uint64,\x0A    quota_used_bytes: uint64,\x0A    quota_reserved_bytes: uint64,\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.manifest_entry = {\x0A  cid: storage.cid,\x0A  tree_cid: storage.cid,\x0A  dataset_size: uint64,\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A}\x0A\x0A; Paged, so a response stays far below 16 MiB. `limit` defaults to 256, at most 1024;\x0A; `next` is the `after` of the next page. Codes: `invalid-cid` (a bad `after`).\x0Astorage.manifests_request = {\x0A  ? after: storage.cid,\x0A  ? limit: uint16,\x0A}\x0A\x0Astorage.manifests_response =\x0A  { manifests: [* storage.manifest_entry], ? next: storage.cid } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.get_advertise_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.get_advertise_response = { advertise: bool } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.set_advertise_request = {\x0A  cid: storage.cid,\x0A  advertise: bool,\x0A}\x0A\x0Astorage.set_advertise_response = {} / { failure: storage.failure }\x0A"
-  interfaceDocuments: array[1, string] = ["; -- metadata --\x0A_interface = \"lcn.storage_fetch\"\x0A\x0A; How a Logos Storage provider serves package objects to the Package Manager\x0A; (DECISIONS G91, G136, G395; PACKAGE MANAGER l.854-858, l.1453-1458).\x0A; The SDK\'s docs/STORAGE-FETCH.md documents it.\x0A\x0A; An LGX source\'s `object` or `provenance_object`, as the catalog gives it.\x0A; Opaque to the Package Manager; each provider documents its encoding.\x0Alcn.storage_fetch.locator = bstr .size (1..4096)\x0A\x0Alcn.storage_fetch.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Alcn.storage_fetch.failure = {\x0A  code: \"invalid-length\" / \"invalid-locator\" / \"not-ready\" / \"unavailable\" / \"out-of-range\",\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Alcn.storage_fetch.stat_object_request = {\x0A  object: lcn.storage_fetch.locator,\x0A}\x0A\x0Alcn.storage_fetch.stat_object_response =\x0A  { size: uint64 } /\x0A  { failure: lcn.storage_fetch.failure }\x0A\x0A; `length` is 1..1048576 by rule (STORAGE-FETCH.md); a schema cannot bound\x0A; an integer outside the prelude aliases (INTERFACE l.446-458).\x0Alcn.storage_fetch.read_object_request = {\x0A  object: lcn.storage_fetch.locator,\x0A  offset: uint64,\x0A  length: uint32,\x0A}\x0A\x0Alcn.storage_fetch.read_object_response =\x0A  { data: bstr .size (0..1048576) } /\x0A  { failure: lcn.storage_fetch.failure }\x0A\x0Alcn.storage_fetch.fetch_readiness_request = {}\x0A\x0Alcn.storage_fetch.fetch_readiness_response = {\x0A  readiness: lcn.storage_fetch.readiness,\x0A}\x0A\x0Alcn.storage_fetch.fetch_readiness_changed_event = {\x0A  readiness: lcn.storage_fetch.readiness,\x0A}\x0A"]
+  primaryDocument = "; -- metadata --\x0A_module = \"storage_module\"\x0A_implements = [\x0A  h\'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429\',\x0A  h\'3ada1c27f23d15cce47a06364185cf528b5131f94025a5ba4e66434b4b381cd3\',\x0A]\x0A\x0A; storage_module: the Logos Storage node (logos-storage-nim) as a confined kit module\x0A; (plan \xC2\xA73.6; DECISIONS G425, D20 (c), G97, G100). It also implements\x0A; `lcn.storage_fetch` (sdk/docs/STORAGE-FETCH.md; G428): `_implements` names that\x0A; contract\'s root, as the SDK\'s fake provider does, and acceptance fails when the root\x0A; changes and this literal does not.\x0A;\x0A; Shapes: every response is `{ <result> } / { failure: storage.failure }`. Each method\x0A; lists the codes it can give, besides `not-started` (the node is stopped: every method\x0A; that needs it, G97) and `failed` (anything else, with a detail).\x0A;\x0A; Long operations (G100): one Request and its delayed final Response, under\x0A; `_MODULE_async_api`. Their progress is sent as invocation-scoped events to the\x0A; caller\'s subscription alone, at most once per percent and ten per second. The caller\x0A; subscribes before the call; a cancelled call cancels the operation. A file upload or\x0A; download stopped part way leaves no manifest; its blocks expire by TTL.\x0A;\x0A; Sessions (chunked transfers) are bound to the caller\'s identity (`inv.caller()`):\x0A; another caller gets `session-unknown`, as for an id that does not exist; a caller\x0A; with no module-instance view gets `invalid-argument`, \"sessions need a module caller\".\x0A; Ids are 128-bit random, as hex. At most 16 per caller and 256 in all, ended after 10\x0A; minutes idle and with the node. A session takes one call at a time: a call while\x0A; another of the same session runs answers `invalid-argument`.\x0A;\x0A; Paths (plan \xC2\xA73.7, G429, G99) are in this module\'s own namespace, never the caller\'s:\x0A; absolute, without `..`, inside `files.import_roots` (uploads) or `files.export_roots`\x0A; (downloads), compared after resolving symbolic links. Both are empty by default.\x0A;\x0A; `private` (G147), on each download method, is false when absent: true moves the whole\x0A; download to mix, its manifest lookup and its blocks. It needs mix enabled with DHT\x0A; proxies (`mix.enabled`, `mix.dht_proxies`), else `mix-not-configured`.\x0A;\x0A; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,\x0A; `set_advertise`, `remove`, `data_dir`) are ordinary methods; the node\'s policy grants\x0A; them, by method, to the orchestrator and the operator only.\x0A\x0A; -- common types --\x0A\x0Astorage.failure = {\x0A  code: storage.failure_code,\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Astorage.failure_code =\x0A  \"not-started\" / \"stopping\" / \"still-stopping\" / \"unclean-stop\" / \"invalid-cid\" /\x0A  \"not-found\" /\x0A  \"invalid-argument\" / \"session-unknown\" / \"session-limit\" / \"invalid-path\" /\x0A  \"path-not-permitted\" / \"path-unavailable\" / \"quota-exceeded\" / \"mix-not-configured\" /\x0A  \"fetch-running\" / \"timed-out\" / \"unavailable\" / \"failed\"\x0A\x0A; A CID as text, checked by decoding. `lcn.storage_fetch`\'s locator is the only binary\x0A; form.\x0Astorage.cid = tstr .size (1..128)\x0A\x0A; A session id: 128 bits as hex.\x0Astorage.session = tstr .size 32\x0A\x0Astorage.libp2p_peer_id = tstr .size (1..128)\x0A\x0Astorage.multiaddr = tstr .size (1..256)\x0A\x0Astorage.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Astorage.log_level = \"trace\" / \"debug\" / \"info\" / \"notice\" / \"warn\" / \"error\" / \"fatal\"\x0A\x0A; -- the node --\x0A\x0A; Undoes `storage.stop`: on a running node it answers at once; after a stop it builds\x0A; a new node from the instance\'s configuration and answers once it listens. Delayed.\x0A; Codes: `still-stopping` (the previous node\'s Kademlia stop has not ended; retry);\x0A; `unclean-stop` (the previous node\'s stop or close failed; never cleared: the module\x0A; reports the failure, and the instance is released and realized again).\x0Astorage.start_request = {}\x0A\x0Astorage.start_response = { readiness: storage.readiness } / { failure: storage.failure }\x0A\x0A; The declared preparation method (plan \xC2\xA73.8). New transfers answer `stopping`; running\x0A; file transfers and sessions with a call in flight get `drain_ms` (default 30000, at\x0A; most 600000) to finish; the rest are cancelled. Then the node stops. Delayed.\x0A; `discovery_stopped` is false when Kademlia\'s stop had not ended 5 s after the stop\x0A; began. Codes: `invalid-argument`.\x0Astorage.stop_request = {\x0A  ? drain_ms: uint32,\x0A}\x0A\x0Astorage.stop_response =\x0A  { drained: uint32, cancelled: uint32, discovery_stopped: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.status_request = {}\x0A\x0Astorage.status_response =\x0A  { node: \"running\" / \"stopping\" / \"stopped\", readiness: storage.readiness, peers: uint32 } /\x0A  { failure: storage.failure }\x0A\x0Astorage.library_version_request = {}\x0A\x0Astorage.library_version_response =\x0A  { version: tstr .size (1..64), revision: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0Astorage.module_version_request = {}\x0A\x0Astorage.module_version_response =\x0A  { version: tstr .size (1..64) } /\x0A  { failure: storage.failure }\x0A\x0A; A host path in this module\'s namespace (plan \xC2\xA73.7). Granted to the operator only.\x0Astorage.data_dir_request = {}\x0A\x0Astorage.data_dir_response = { path: tstr .size (1..4096) } / { failure: storage.failure }\x0A\x0Astorage.peer_id_request = {}\x0A\x0Astorage.peer_id_response = { peer_id: storage.libp2p_peer_id } / { failure: storage.failure }\x0A\x0Astorage.spr_request = {}\x0A\x0Astorage.spr_response = { spr: tstr .size (1..2048) } / { failure: storage.failure }\x0A\x0Astorage.routing_peer = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  addrs: [* storage.multiaddr],\x0A  ; Milliseconds since the node last saw the peer.\x0A  last_seen_ms: uint64,\x0A}\x0A\x0Astorage.debug_request = {}\x0A\x0Astorage.debug_response =\x0A  {\x0A    peer_id: storage.libp2p_peer_id,\x0A    addrs: [* storage.multiaddr],\x0A    spr: tstr .size (1..2048),\x0A    routing_table: {\x0A      local: { peer_id: storage.libp2p_peer_id, addrs: [* storage.multiaddr] },\x0A      peers: [* storage.routing_peer],\x0A    },\x0A  } /\x0A  { failure: storage.failure }\x0A\x0A; Metrics are exposed via the implemented `lcn.metrics_source` interface\x0A; (`collect_metrics` and `collect_open_metrics_text`).\x0A\x0A; Changes the level until the next start of the instance (no live reconfiguration).\x0A; Codes: `invalid-argument` (an unknown topic).\x0Astorage.set_log_level_request = {\x0A  level: storage.log_level,\x0A  ? topics: [* { topic: tstr .size (1..64), level: storage.log_level }],\x0A}\x0A\x0Astorage.set_log_level_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-argument`, `timed-out`, `unavailable`.\x0Astorage.connect_request = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  ? addrs: [* storage.multiaddr],\x0A}\x0A\x0Astorage.connect_response = {} / { failure: storage.failure }\x0A\x0A; -- uploads --\x0A\x0A; Progress, to the calling route alone: `upload_file`, `upload_finalize`.\x0Astorage.upload_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `stopping`, `invalid-path`,\x0A; `path-not-permitted`, `path-unavailable`, `invalid-argument`, `quota-exceeded`.\x0Astorage.upload_file_request = {\x0A  path: tstr .size (1..4096),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0A; `locator` is the object\'s `lcn.storage_fetch` locator, as a catalog gives it.\x0A; `upload_finalize_response` has the same shape: a response is a map or a choice of\x0A; maps written in place, not a name for one.\x0Astorage.upload_file_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `stopping`, `invalid-argument`, `session-limit`.\x0Astorage.upload_init_request = {\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A  ? chunk_size: uint32,\x0A  ? advertise: bool,\x0A}\x0A\x0Astorage.upload_init_response = { session: storage.session } / { failure: storage.failure }\x0A\x0A; `bytes` is what the session has taken so far, this chunk included. Codes:\x0A; `session-unknown`, `quota-exceeded`.\x0Astorage.upload_chunk_request = {\x0A  session: storage.session,\x0A  data: bstr .size (1..1048576),\x0A}\x0A\x0Astorage.upload_chunk_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; Delayed, with `upload_progress_event`. Codes: `session-unknown`, `quota-exceeded`.\x0Astorage.upload_finalize_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_finalize_response =\x0A  { cid: storage.cid, locator: bstr .size (1..4096) } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.upload_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.upload_cancel_response = {} / { failure: storage.failure }\x0A\x0A; -- downloads --\x0A\x0A; Progress, to the calling route alone: `download_to_file`.\x0Astorage.download_progress_event = {\x0A  bytes: uint64,\x0A  ? total: uint64,\x0A}\x0A\x0A; Writes a new file (never overwrites). Delayed, with `download_progress_event`. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `invalid-path`, `path-not-permitted`,\x0A; `path-unavailable`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.download_to_file_request = {\x0A  cid: storage.cid,\x0A  path: tstr .size (1..4096),\x0A  ? local: bool,\x0A  ? private: bool,\x0A  ? chunk_size: uint32,\x0A}\x0A\x0Astorage.download_to_file_response = { bytes: uint64 } / { failure: storage.failure }\x0A\x0A; `local`: the store must hold the object\'s manifest (its missing blocks are still\x0A; fetched). Otherwise the manifest is looked up first, within `fetch.lookup_timeout_ms`\x0A; (over mix `fetch.private_lookup_timeout_ms`). Delayed while it is. Codes:\x0A; `stopping`, `invalid-cid`, `not-found`, `session-limit`, `mix-not-configured`,\x0A; `timed-out`, `unavailable`.\x0Astorage.download_init_request = {\x0A  cid: storage.cid,\x0A  ? local: bool,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_init_response =\x0A  { session: storage.session, size: uint64 } /\x0A  { failure: storage.failure }\x0A\x0A; Delayed while blocks arrive. `max` defaults to 1048576. `timed-out` leaves the read\x0A; running, and the next call takes its bytes. At `eof` the session ends. Codes:\x0A; `session-unknown`, `timed-out`, `unavailable`.\x0Astorage.download_chunk_request = {\x0A  session: storage.session,\x0A  ? max: uint32,\x0A}\x0A\x0Astorage.download_chunk_response =\x0A  { data: bstr .size (0..1048576), eof: bool } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `session-unknown`.\x0Astorage.download_cancel_request = {\x0A  session: storage.session,\x0A}\x0A\x0Astorage.download_cancel_response = {} / { failure: storage.failure }\x0A\x0A; Delayed. Codes: `invalid-cid`, `not-found`, `mix-not-configured`, `timed-out`,\x0A; `unavailable`.\x0Astorage.download_manifest_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.download_manifest_response =\x0A  {\x0A    tree_cid: storage.cid,\x0A    dataset_size: uint64,\x0A    block_size: uint32,\x0A    ? filename: tstr .size (1..255),\x0A    ? mimetype: tstr .size (1..255),\x0A  } /\x0A  { failure: storage.failure }\x0A\x0A; -- the store --\x0A\x0A; Codes: `invalid-cid`.\x0Astorage.exists_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.exists_response = { exists: bool } / { failure: storage.failure }\x0A\x0A; A background download into the store, once the object\'s manifest is in hand: from the\x0A; store, or looked up as `download_init` does. Delayed while it is. A download of the\x0A; object that runs already gives its id. Codes: `stopping`, `invalid-cid` (not a\x0A; manifest CID), `not-found`, `mix-not-configured`, `timed-out`, `unavailable`.\x0Astorage.fetch_request = {\x0A  cid: storage.cid,\x0A  ? private: bool,\x0A}\x0A\x0Astorage.fetch_response = { download_id: uint64 } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found` (no such download).\x0Astorage.fetch_status_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_status_response =\x0A  { blocks_done: uint64, blocks_total: uint64, done: bool } /\x0A  { failure: storage.failure }\x0A\x0Astorage.fetch_cancel_request = {\x0A  cid: storage.cid,\x0A  download_id: uint64,\x0A}\x0A\x0Astorage.fetch_cancel_response = {} / { failure: storage.failure }\x0A\x0A; First ends `lcn.storage_fetch`\'s own unclaimed download of the object. Delayed.\x0A; Codes: `invalid-cid`, `not-found`, `fetch-running` (an operator\'s `storage.fetch` of\x0A; the object runs: cancel it with `storage.fetch_cancel`, then remove),\x0A; `invalid-argument` (a block CID of a block that a dataset in the store references:\x0A; storage keeps it until it expires).\x0Astorage.remove_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.remove_response = { removed: \"block\" / \"dataset\" } / { failure: storage.failure }\x0A\x0Astorage.space_request = {}\x0A\x0Astorage.space_response =\x0A  {\x0A    total_blocks: uint64,\x0A    quota_max_bytes: uint64,\x0A    quota_used_bytes: uint64,\x0A    quota_reserved_bytes: uint64,\x0A  } /\x0A  { failure: storage.failure }\x0A\x0Astorage.manifest_entry = {\x0A  cid: storage.cid,\x0A  tree_cid: storage.cid,\x0A  dataset_size: uint64,\x0A  ? filename: tstr .size (1..255),\x0A  ? mimetype: tstr .size (1..255),\x0A}\x0A\x0A; Paged, so a response stays far below 16 MiB. `limit` defaults to 256, at most 1024;\x0A; `next` is the `after` of the next page. Codes: `invalid-cid` (a bad `after`).\x0Astorage.manifests_request = {\x0A  ? after: storage.cid,\x0A  ? limit: uint16,\x0A}\x0A\x0Astorage.manifests_response =\x0A  { manifests: [* storage.manifest_entry], ? next: storage.cid } /\x0A  { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.get_advertise_request = {\x0A  cid: storage.cid,\x0A}\x0A\x0Astorage.get_advertise_response = { advertise: bool } / { failure: storage.failure }\x0A\x0A; Codes: `invalid-cid`, `not-found`.\x0Astorage.set_advertise_request = {\x0A  cid: storage.cid,\x0A  advertise: bool,\x0A}\x0A\x0Astorage.set_advertise_response = {} / { failure: storage.failure }\x0A\x0A; -- Storage Name Service (SNS, v0.6.0) --\x0A\x0Astorage.name_key = tstr .size (1..128)\x0Astorage.name_label = tstr .size (1..256)\x0A\x0A; Publishes a name record for `label` pointing to `cid` and returns its name key.\x0A; Absent or 0 `seqnum` uses the current timestamp. Delayed.\x0A; Codes: `invalid-cid`, `invalid-argument`, `unavailable`, `failed`.\x0Astorage.name_publish_request = {\x0A  label: storage.name_label,\x0A  cid: storage.cid,\x0A  ? seqnum: uint64,\x0A}\x0A\x0Astorage.name_publish_response =\x0A  { name_key: storage.name_key } /\x0A  { failure: storage.failure }\x0A\x0A; Deletes the locally stored name record for `label` so it is no longer republished.\x0A; Delayed. Codes: `invalid-argument`, `failed`.\x0Astorage.name_stop_publishing_request = {\x0A  label: storage.name_label,\x0A}\x0A\x0Astorage.name_stop_publishing_response = {} / { failure: storage.failure }\x0A\x0A; Re-advertises the DHT name record for `name_key`. Delayed.\x0A; Codes: `invalid-argument`, `not-found`, `unavailable`, `failed`.\x0Astorage.name_refresh_request = {\x0A  name_key: storage.name_key,\x0A}\x0A\x0Astorage.name_refresh_response = {} / { failure: storage.failure }\x0A\x0A; Resolves `name_key` in the DHT. Omits `cid` when the DHT holds no record. Delayed.\x0A; Codes: `invalid-argument`, `unavailable`, `failed`.\x0Astorage.name_resolve_request = {\x0A  name_key: storage.name_key,\x0A}\x0A\x0Astorage.name_resolve_response =\x0A  { ? cid: storage.cid } /\x0A  { failure: storage.failure }\x0A\x0A; Reports whether `name_key` parses as a valid SNS name key.\x0Astorage.name_is_key_request = {\x0A  name_key: tstr .size (0..256),\x0A}\x0A\x0Astorage.name_is_key_response =\x0A  { is_key: bool } /\x0A  { failure: storage.failure }\x0A\x0A; Resolves the name published by `peer_id` for `label`. Omits `cid` when the DHT holds\x0A; no record. Delayed. Codes: `invalid-argument`, `unavailable`, `failed`.\x0Astorage.name_resolve_key_request = {\x0A  peer_id: storage.libp2p_peer_id,\x0A  label: storage.name_label,\x0A}\x0A\x0Astorage.name_resolve_key_response =\x0A  { ? cid: storage.cid } /\x0A  { failure: storage.failure }\x0A"
+  interfaceDocuments: array[2, string] = ["; -- metadata --\x0A_interface = \"lcn.storage_fetch\"\x0A\x0A; How a Logos Storage provider serves package objects to the Package Manager\x0A; (DECISIONS G91, G136, G395; PACKAGE MANAGER l.854-858, l.1453-1458).\x0A; The SDK\'s docs/STORAGE-FETCH.md documents it.\x0A\x0A; An LGX source\'s `object` or `provenance_object`, as the catalog gives it.\x0A; Opaque to the Package Manager; each provider documents its encoding.\x0Alcn.storage_fetch.locator = bstr .size (1..4096)\x0A\x0Alcn.storage_fetch.readiness = \"starting\" / \"ready\" / \"offline\"\x0A\x0Alcn.storage_fetch.failure = {\x0A  code: \"invalid-length\" / \"invalid-locator\" / \"not-ready\" / \"unavailable\" / \"out-of-range\",\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Alcn.storage_fetch.stat_object_request = {\x0A  object: lcn.storage_fetch.locator,\x0A}\x0A\x0Alcn.storage_fetch.stat_object_response =\x0A  { size: uint64 } /\x0A  { failure: lcn.storage_fetch.failure }\x0A\x0A; `length` is 1..1048576 by rule (STORAGE-FETCH.md); a schema cannot bound\x0A; an integer outside the prelude aliases (INTERFACE l.446-458).\x0Alcn.storage_fetch.read_object_request = {\x0A  object: lcn.storage_fetch.locator,\x0A  offset: uint64,\x0A  length: uint32,\x0A}\x0A\x0Alcn.storage_fetch.read_object_response =\x0A  { data: bstr .size (0..1048576) } /\x0A  { failure: lcn.storage_fetch.failure }\x0A\x0Alcn.storage_fetch.fetch_readiness_request = {}\x0A\x0Alcn.storage_fetch.fetch_readiness_response = {\x0A  readiness: lcn.storage_fetch.readiness,\x0A}\x0A\x0Alcn.storage_fetch.fetch_readiness_changed_event = {\x0A  readiness: lcn.storage_fetch.readiness,\x0A}\x0A", "; -- metadata --\x0A_interface = \"lcn.metrics_source\"\x0A\x0A; Shared metrics scrape contract implemented by node modules (Blockchain,\x0A; Storage, Delivery, etc.) and consumed by `openmetrics_module` over\x0A; least-privilege Logos Core Runtime routes.\x0A\x0Alcn.metrics_source.failure = {\x0A  code: \"unavailable\" / \"metrics-off\" / \"too-large\" / \"failed\",\x0A  ? detail: tstr .size (1..256),\x0A}\x0A\x0Alcn.metrics_source.metric_kind =\x0A  \"counter\" /\x0A  \"gauge\" /\x0A  \"histogram\" /\x0A  \"gaugehistogram\" /\x0A  \"summary\" /\x0A  \"info\" /\x0A  \"stateset\" /\x0A  \"unknown\"\x0A\x0Alcn.metrics_source.label = {\x0A  name: tstr .size (1..128),\x0A  value: tstr .size (0..256),\x0A}\x0A\x0Alcn.metrics_source.metric = {\x0A  name: tstr .size (1..128),\x0A  kind: lcn.metrics_source.metric_kind,\x0A  help: tstr .size (0..512),\x0A  value: tstr .size (1..64),\x0A  labels: [* lcn.metrics_source.label],\x0A}\x0A\x0Alcn.metrics_source.collect_metrics_request = {}\x0A\x0Alcn.metrics_source.collect_metrics_response =\x0A  { metrics: [* lcn.metrics_source.metric] } /\x0A  { failure: lcn.metrics_source.failure }\x0A\x0Alcn.metrics_source.collect_open_metrics_text_request = {}\x0A\x0Alcn.metrics_source.collect_open_metrics_text_response =\x0A  { text: tstr .size (0..1048576) } /\x0A  { failure: lcn.metrics_source.failure }\x0A"]
   supportingDocuments: array[0, string] = []
 
 perThread(
@@ -23,25 +23,6 @@ discard generatedSchema()
 
 type
   StorageCid* = string
-
-  StorageCollectMetricsRequest* = object
-
-  StorageCollectMetricsResponseARMapFailureMap* = object
-    failure*: StorageFailure
-
-  StorageCollectMetricsResponseARMapMetricsMap* = object
-    metrics*: seq[StorageMetric]
-
-  StorageCollectMetricsResponseKind* {.pure.} = enum
-    Map_failure
-    Map_metrics
-
-  StorageCollectMetricsResponse* = object
-    case kind*: StorageCollectMetricsResponseKind
-    of StorageCollectMetricsResponseKind.Map_failure:
-      arm_Map_failure*: StorageCollectMetricsResponseARMapFailureMap
-    of StorageCollectMetricsResponseKind.Map_metrics:
-      arm_Map_metrics*: StorageCollectMetricsResponseARMapMetricsMap
 
   StorageConnectRequest* = object
     addrs*: Opt[seq[StorageMultiaddr]]
@@ -473,34 +454,6 @@ type
     of StorageManifestsResponseKind.Map_manifests:
       arm_Map_manifests*: StorageManifestsResponseARMapManifestsMap
 
-  StorageMetricKindChoiceKind* {.pure.} = enum
-    Counter
-    Gauge
-    Histogram
-    Summary
-
-  StorageMetricKindChoice* = object
-    case kind*: StorageMetricKindChoiceKind
-    of StorageMetricKindChoiceKind.Counter:
-      discard
-    of StorageMetricKindChoiceKind.Gauge:
-      discard
-    of StorageMetricKindChoiceKind.Histogram:
-      discard
-    of StorageMetricKindChoiceKind.Summary:
-      discard
-
-  StorageMetric* = object
-    help*: string
-    kind*: StorageMetricKindChoice
-    labels*: seq[StorageMetricLabel]
-    name*: string
-    value*: string
-
-  StorageMetricLabel* = object
-    name*: string
-    value*: string
-
   StorageModuleVersionRequest* = object
 
   StorageModuleVersionResponseARMapFailureMap* = object
@@ -521,6 +474,131 @@ type
       arm_Map_version*: StorageModuleVersionResponseARMapVersionMap
 
   StorageMultiaddr* = string
+
+  StorageNameIsKeyRequest* = object
+    name_key*: string
+
+  StorageNameIsKeyResponseARMapFailureMap* = object
+    failure*: StorageFailure
+
+  StorageNameIsKeyResponseARMapIsKeyMap* = object
+    is_key*: bool
+
+  StorageNameIsKeyResponseKind* {.pure.} = enum
+    Map_failure
+    Map_is_key
+
+  StorageNameIsKeyResponse* = object
+    case kind*: StorageNameIsKeyResponseKind
+    of StorageNameIsKeyResponseKind.Map_failure:
+      arm_Map_failure*: StorageNameIsKeyResponseARMapFailureMap
+    of StorageNameIsKeyResponseKind.Map_is_key:
+      arm_Map_is_key*: StorageNameIsKeyResponseARMapIsKeyMap
+
+  StorageNameKey* = string
+
+  StorageNameLabel* = string
+
+  StorageNamePublishRequest* = object
+    cid*: StorageCid
+    label*: StorageNameLabel
+    seqnum*: Opt[uint64]
+
+  StorageNamePublishResponseARMapFailureMap* = object
+    failure*: StorageFailure
+
+  StorageNamePublishResponseARMapNameKeyMap* = object
+    name_key*: StorageNameKey
+
+  StorageNamePublishResponseKind* {.pure.} = enum
+    Map_failure
+    Map_name_key
+
+  StorageNamePublishResponse* = object
+    case kind*: StorageNamePublishResponseKind
+    of StorageNamePublishResponseKind.Map_failure:
+      arm_Map_failure*: StorageNamePublishResponseARMapFailureMap
+    of StorageNamePublishResponseKind.Map_name_key:
+      arm_Map_name_key*: StorageNamePublishResponseARMapNameKeyMap
+
+  StorageNameRefreshRequest* = object
+    name_key*: StorageNameKey
+
+  StorageNameRefreshResponseARMapMap* = object
+
+  StorageNameRefreshResponseARMapFailureMap* = object
+    failure*: StorageFailure
+
+  StorageNameRefreshResponseKind* {.pure.} = enum
+    Map
+    Map_failure
+
+  StorageNameRefreshResponse* = object
+    case kind*: StorageNameRefreshResponseKind
+    of StorageNameRefreshResponseKind.Map:
+      arm_Map*: StorageNameRefreshResponseARMapMap
+    of StorageNameRefreshResponseKind.Map_failure:
+      arm_Map_failure*: StorageNameRefreshResponseARMapFailureMap
+
+  StorageNameResolveKeyRequest* = object
+    label*: StorageNameLabel
+    peer_id*: StorageLibp2pPeerId
+
+  StorageNameResolveKeyResponseARMapMap* = object
+    cid*: Opt[StorageCid]
+
+  StorageNameResolveKeyResponseARMapFailureMap* = object
+    failure*: StorageFailure
+
+  StorageNameResolveKeyResponseKind* {.pure.} = enum
+    Map
+    Map_failure
+
+  StorageNameResolveKeyResponse* = object
+    case kind*: StorageNameResolveKeyResponseKind
+    of StorageNameResolveKeyResponseKind.Map:
+      arm_Map*: StorageNameResolveKeyResponseARMapMap
+    of StorageNameResolveKeyResponseKind.Map_failure:
+      arm_Map_failure*: StorageNameResolveKeyResponseARMapFailureMap
+
+  StorageNameResolveRequest* = object
+    name_key*: StorageNameKey
+
+  StorageNameResolveResponseARMapMap* = object
+    cid*: Opt[StorageCid]
+
+  StorageNameResolveResponseARMapFailureMap* = object
+    failure*: StorageFailure
+
+  StorageNameResolveResponseKind* {.pure.} = enum
+    Map
+    Map_failure
+
+  StorageNameResolveResponse* = object
+    case kind*: StorageNameResolveResponseKind
+    of StorageNameResolveResponseKind.Map:
+      arm_Map*: StorageNameResolveResponseARMapMap
+    of StorageNameResolveResponseKind.Map_failure:
+      arm_Map_failure*: StorageNameResolveResponseARMapFailureMap
+
+  StorageNameStopPublishingRequest* = object
+    label*: StorageNameLabel
+
+  StorageNameStopPublishingResponseARMapMap* = object
+
+  StorageNameStopPublishingResponseARMapFailureMap* = object
+    failure*: StorageFailure
+
+  StorageNameStopPublishingResponseKind* {.pure.} = enum
+    Map
+    Map_failure
+
+  StorageNameStopPublishingResponse* = object
+    case kind*: StorageNameStopPublishingResponseKind
+    of StorageNameStopPublishingResponseKind.Map:
+      arm_Map*: StorageNameStopPublishingResponseARMapMap
+    of StorageNameStopPublishingResponseKind.Map_failure:
+      arm_Map_failure*: StorageNameStopPublishingResponseARMapFailureMap
 
   StoragePeerIdRequest* = object
 
@@ -955,24 +1033,107 @@ type
     of LcnNSStorageFetchStatObjectResponseKind.Map_size:
       arm_Map_size*: LcnNSStorageFetchStatObjectResponseARMapSizeMap
 
+  LcnNSMetricsSourceCollectMetricsRequest* = object
+
+  LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap* = object
+    failure*: LcnNSMetricsSourceFailure
+
+  LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap* = object
+    metrics*: seq[LcnNSMetricsSourceMetric]
+
+  LcnNSMetricsSourceCollectMetricsResponseKind* {.pure.} = enum
+    Map_failure
+    Map_metrics
+
+  LcnNSMetricsSourceCollectMetricsResponse* = object
+    case kind*: LcnNSMetricsSourceCollectMetricsResponseKind
+    of LcnNSMetricsSourceCollectMetricsResponseKind.Map_failure:
+      arm_Map_failure*: LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap
+    of LcnNSMetricsSourceCollectMetricsResponseKind.Map_metrics:
+      arm_Map_metrics*: LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap
+
+  LcnNSMetricsSourceCollectOpenMetricsTextRequest* = object
+
+  LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap* = object
+    failure*: LcnNSMetricsSourceFailure
+
+  LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap* = object
+    text*: string
+
+  LcnNSMetricsSourceCollectOpenMetricsTextResponseKind* {.pure.} = enum
+    Map_failure
+    Map_text
+
+  LcnNSMetricsSourceCollectOpenMetricsTextResponse* = object
+    case kind*: LcnNSMetricsSourceCollectOpenMetricsTextResponseKind
+    of LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_failure:
+      arm_Map_failure*: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap
+    of LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_text:
+      arm_Map_text*: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap
+
+  LcnNSMetricsSourceFailureCodeChoiceKind* {.pure.} = enum
+    Failed
+    Metrics_off
+    Too_large
+    Unavailable
+
+  LcnNSMetricsSourceFailureCodeChoice* = object
+    case kind*: LcnNSMetricsSourceFailureCodeChoiceKind
+    of LcnNSMetricsSourceFailureCodeChoiceKind.Failed:
+      discard
+    of LcnNSMetricsSourceFailureCodeChoiceKind.Metrics_off:
+      discard
+    of LcnNSMetricsSourceFailureCodeChoiceKind.Too_large:
+      discard
+    of LcnNSMetricsSourceFailureCodeChoiceKind.Unavailable:
+      discard
+
+  LcnNSMetricsSourceFailure* = object
+    code*: LcnNSMetricsSourceFailureCodeChoice
+    detail*: Opt[string]
+
+  LcnNSMetricsSourceLabel* = object
+    name*: string
+    value*: string
+
+  LcnNSMetricsSourceMetric* = object
+    help*: string
+    kind*: LcnNSMetricsSourceMetricKind
+    labels*: seq[LcnNSMetricsSourceLabel]
+    name*: string
+    value*: string
+
+  LcnNSMetricsSourceMetricKindKind* {.pure.} = enum
+    Counter
+    Gauge
+    Gaugehistogram
+    Histogram
+    Info
+    Stateset
+    Summary
+    Unknown
+
+  LcnNSMetricsSourceMetricKind* = object
+    case kind*: LcnNSMetricsSourceMetricKindKind
+    of LcnNSMetricsSourceMetricKindKind.Counter:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Gauge:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Gaugehistogram:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Histogram:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Info:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Stateset:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Summary:
+      discard
+    of LcnNSMetricsSourceMetricKindKind.Unknown:
+      discard
+
 proc encStorageCid*(x: StorageCid): CborValue
 proc decStorageCid*(v: CborValue): StorageCid
-proc toCbor*(x: StorageCollectMetricsRequest): CborValue
-proc fromChecked*(T: type StorageCollectMetricsRequest, v: CborValue): StorageCollectMetricsRequest
-proc stepEncStorageCollectMetricsRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageCollectMetricsRequest*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageCollectMetricsResponse): CborValue
-proc fromChecked*(T: type StorageCollectMetricsResponse, v: CborValue): StorageCollectMetricsResponse
-proc toCbor*(x: StorageCollectMetricsResponseARMapFailureMap): CborValue
-proc fromChecked*(T: type StorageCollectMetricsResponseARMapFailureMap, v: CborValue): StorageCollectMetricsResponseARMapFailureMap
-proc stepEncStorageCollectMetricsResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageCollectMetricsResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageCollectMetricsResponseARMapMetricsMap): CborValue
-proc fromChecked*(T: type StorageCollectMetricsResponseARMapMetricsMap, v: CborValue): StorageCollectMetricsResponseARMapMetricsMap
-proc stepEncStorageCollectMetricsResponseARMapMetricsMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageCollectMetricsResponseARMapMetricsMap*(w: var DecWork, v: CborValue, dst: pointer)
-proc stepEncStorageCollectMetricsResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageCollectMetricsResponse*(w: var DecWork, v: CborValue, dst: pointer)
 proc toCbor*(x: StorageConnectRequest): CborValue
 proc fromChecked*(T: type StorageConnectRequest, v: CborValue): StorageConnectRequest
 proc stepEncStorageConnectRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
@@ -1243,18 +1404,6 @@ proc stepEncStorageManifestsResponseARMapManifestsMap*(w: var EncWork, src: poin
 proc stepDecStorageManifestsResponseARMapManifestsMap*(w: var DecWork, v: CborValue, dst: pointer)
 proc stepEncStorageManifestsResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
 proc stepDecStorageManifestsResponse*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageMetric): CborValue
-proc fromChecked*(T: type StorageMetric, v: CborValue): StorageMetric
-proc toCbor*(x: StorageMetricKindChoice): CborValue
-proc fromChecked*(T: type StorageMetricKindChoice, v: CborValue): StorageMetricKindChoice
-proc stepEncStorageMetricKindChoice*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageMetricKindChoice*(w: var DecWork, v: CborValue, dst: pointer)
-proc stepEncStorageMetric*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageMetric*(w: var DecWork, v: CborValue, dst: pointer)
-proc toCbor*(x: StorageMetricLabel): CborValue
-proc fromChecked*(T: type StorageMetricLabel, v: CborValue): StorageMetricLabel
-proc stepEncStorageMetricLabel*(w: var EncWork, src: pointer, dst: ptr CborValue)
-proc stepDecStorageMetricLabel*(w: var DecWork, v: CborValue, dst: pointer)
 proc toCbor*(x: StorageModuleVersionRequest): CborValue
 proc fromChecked*(T: type StorageModuleVersionRequest, v: CborValue): StorageModuleVersionRequest
 proc stepEncStorageModuleVersionRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
@@ -1273,6 +1422,106 @@ proc stepEncStorageModuleVersionResponse*(w: var EncWork, src: pointer, dst: ptr
 proc stepDecStorageModuleVersionResponse*(w: var DecWork, v: CborValue, dst: pointer)
 proc encStorageMultiaddr*(x: StorageMultiaddr): CborValue
 proc decStorageMultiaddr*(v: CborValue): StorageMultiaddr
+proc toCbor*(x: StorageNameIsKeyRequest): CborValue
+proc fromChecked*(T: type StorageNameIsKeyRequest, v: CborValue): StorageNameIsKeyRequest
+proc stepEncStorageNameIsKeyRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameIsKeyRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameIsKeyResponse): CborValue
+proc fromChecked*(T: type StorageNameIsKeyResponse, v: CborValue): StorageNameIsKeyResponse
+proc toCbor*(x: StorageNameIsKeyResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type StorageNameIsKeyResponseARMapFailureMap, v: CborValue): StorageNameIsKeyResponseARMapFailureMap
+proc stepEncStorageNameIsKeyResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameIsKeyResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameIsKeyResponseARMapIsKeyMap): CborValue
+proc fromChecked*(T: type StorageNameIsKeyResponseARMapIsKeyMap, v: CborValue): StorageNameIsKeyResponseARMapIsKeyMap
+proc stepEncStorageNameIsKeyResponseARMapIsKeyMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameIsKeyResponseARMapIsKeyMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncStorageNameIsKeyResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameIsKeyResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc encStorageNameKey*(x: StorageNameKey): CborValue
+proc decStorageNameKey*(v: CborValue): StorageNameKey
+proc encStorageNameLabel*(x: StorageNameLabel): CborValue
+proc decStorageNameLabel*(v: CborValue): StorageNameLabel
+proc toCbor*(x: StorageNamePublishRequest): CborValue
+proc fromChecked*(T: type StorageNamePublishRequest, v: CborValue): StorageNamePublishRequest
+proc stepEncStorageNamePublishRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNamePublishRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNamePublishResponse): CborValue
+proc fromChecked*(T: type StorageNamePublishResponse, v: CborValue): StorageNamePublishResponse
+proc toCbor*(x: StorageNamePublishResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type StorageNamePublishResponseARMapFailureMap, v: CborValue): StorageNamePublishResponseARMapFailureMap
+proc stepEncStorageNamePublishResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNamePublishResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNamePublishResponseARMapNameKeyMap): CborValue
+proc fromChecked*(T: type StorageNamePublishResponseARMapNameKeyMap, v: CborValue): StorageNamePublishResponseARMapNameKeyMap
+proc stepEncStorageNamePublishResponseARMapNameKeyMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNamePublishResponseARMapNameKeyMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncStorageNamePublishResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNamePublishResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameRefreshRequest): CborValue
+proc fromChecked*(T: type StorageNameRefreshRequest, v: CborValue): StorageNameRefreshRequest
+proc stepEncStorageNameRefreshRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameRefreshRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameRefreshResponse): CborValue
+proc fromChecked*(T: type StorageNameRefreshResponse, v: CborValue): StorageNameRefreshResponse
+proc toCbor*(x: StorageNameRefreshResponseARMapMap): CborValue
+proc fromChecked*(T: type StorageNameRefreshResponseARMapMap, v: CborValue): StorageNameRefreshResponseARMapMap
+proc stepEncStorageNameRefreshResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameRefreshResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameRefreshResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type StorageNameRefreshResponseARMapFailureMap, v: CborValue): StorageNameRefreshResponseARMapFailureMap
+proc stepEncStorageNameRefreshResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameRefreshResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncStorageNameRefreshResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameRefreshResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameResolveKeyRequest): CborValue
+proc fromChecked*(T: type StorageNameResolveKeyRequest, v: CborValue): StorageNameResolveKeyRequest
+proc stepEncStorageNameResolveKeyRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveKeyRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameResolveKeyResponse): CborValue
+proc fromChecked*(T: type StorageNameResolveKeyResponse, v: CborValue): StorageNameResolveKeyResponse
+proc toCbor*(x: StorageNameResolveKeyResponseARMapMap): CborValue
+proc fromChecked*(T: type StorageNameResolveKeyResponseARMapMap, v: CborValue): StorageNameResolveKeyResponseARMapMap
+proc stepEncStorageNameResolveKeyResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveKeyResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameResolveKeyResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type StorageNameResolveKeyResponseARMapFailureMap, v: CborValue): StorageNameResolveKeyResponseARMapFailureMap
+proc stepEncStorageNameResolveKeyResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveKeyResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncStorageNameResolveKeyResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveKeyResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameResolveRequest): CborValue
+proc fromChecked*(T: type StorageNameResolveRequest, v: CborValue): StorageNameResolveRequest
+proc stepEncStorageNameResolveRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameResolveResponse): CborValue
+proc fromChecked*(T: type StorageNameResolveResponse, v: CborValue): StorageNameResolveResponse
+proc toCbor*(x: StorageNameResolveResponseARMapMap): CborValue
+proc fromChecked*(T: type StorageNameResolveResponseARMapMap, v: CborValue): StorageNameResolveResponseARMapMap
+proc stepEncStorageNameResolveResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameResolveResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type StorageNameResolveResponseARMapFailureMap, v: CborValue): StorageNameResolveResponseARMapFailureMap
+proc stepEncStorageNameResolveResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncStorageNameResolveResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameResolveResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameStopPublishingRequest): CborValue
+proc fromChecked*(T: type StorageNameStopPublishingRequest, v: CborValue): StorageNameStopPublishingRequest
+proc stepEncStorageNameStopPublishingRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameStopPublishingRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameStopPublishingResponse): CborValue
+proc fromChecked*(T: type StorageNameStopPublishingResponse, v: CborValue): StorageNameStopPublishingResponse
+proc toCbor*(x: StorageNameStopPublishingResponseARMapMap): CborValue
+proc fromChecked*(T: type StorageNameStopPublishingResponseARMapMap, v: CborValue): StorageNameStopPublishingResponseARMapMap
+proc stepEncStorageNameStopPublishingResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameStopPublishingResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: StorageNameStopPublishingResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type StorageNameStopPublishingResponseARMapFailureMap, v: CborValue): StorageNameStopPublishingResponseARMapFailureMap
+proc stepEncStorageNameStopPublishingResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameStopPublishingResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncStorageNameStopPublishingResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecStorageNameStopPublishingResponse*(w: var DecWork, v: CborValue, dst: pointer)
 proc toCbor*(x: StoragePeerIdRequest): CborValue
 proc fromChecked*(T: type StoragePeerIdRequest, v: CborValue): StoragePeerIdRequest
 proc stepEncStoragePeerIdRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
@@ -1581,108 +1830,64 @@ proc stepEncLcnNSStorageFetchStatObjectResponseARMapSizeMap*(w: var EncWork, src
 proc stepDecLcnNSStorageFetchStatObjectResponseARMapSizeMap*(w: var DecWork, v: CborValue, dst: pointer)
 proc stepEncLcnNSStorageFetchStatObjectResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
 proc stepDecLcnNSStorageFetchStatObjectResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsRequest): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsRequest, v: CborValue): LcnNSMetricsSourceCollectMetricsRequest
+proc stepEncLcnNSMetricsSourceCollectMetricsRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectMetricsRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsResponse): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsResponse, v: CborValue): LcnNSMetricsSourceCollectMetricsResponse
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap, v: CborValue): LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap
+proc stepEncLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap, v: CborValue): LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap
+proc stepEncLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncLcnNSMetricsSourceCollectMetricsResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectMetricsResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextRequest): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextRequest, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextRequest
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextRequest*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextRequest*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponse): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponse, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextResponse
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponse*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponse*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceFailure): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceFailure, v: CborValue): LcnNSMetricsSourceFailure
+proc toCbor*(x: LcnNSMetricsSourceFailureCodeChoice): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceFailureCodeChoice, v: CborValue): LcnNSMetricsSourceFailureCodeChoice
+proc stepEncLcnNSMetricsSourceFailureCodeChoice*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceFailureCodeChoice*(w: var DecWork, v: CborValue, dst: pointer)
+proc stepEncLcnNSMetricsSourceFailure*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceFailure*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceLabel): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceLabel, v: CborValue): LcnNSMetricsSourceLabel
+proc stepEncLcnNSMetricsSourceLabel*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceLabel*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceMetric): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceMetric, v: CborValue): LcnNSMetricsSourceMetric
+proc stepEncLcnNSMetricsSourceMetric*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceMetric*(w: var DecWork, v: CborValue, dst: pointer)
+proc toCbor*(x: LcnNSMetricsSourceMetricKind): CborValue
+proc fromChecked*(T: type LcnNSMetricsSourceMetricKind, v: CborValue): LcnNSMetricsSourceMetricKind
+proc stepEncLcnNSMetricsSourceMetricKind*(w: var EncWork, src: pointer, dst: ptr CborValue)
+proc stepDecLcnNSMetricsSourceMetricKind*(w: var DecWork, v: CborValue, dst: pointer)
 
 proc encStorageCid*(x: StorageCid): CborValue =
   cbor(x)
 
 proc decStorageCid*(v: CborValue): StorageCid =
   v.text
-
-proc stepEncStorageCollectMetricsRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageCollectMetricsRequest](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
-  dst[] = node
-
-proc stepDecStorageCollectMetricsRequest*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageCollectMetricsRequest](dst)
-  r[] = StorageCollectMetricsRequest()
-
-proc toCbor*(x: StorageCollectMetricsRequest): CborValue =
-  runEnc(stepEncStorageCollectMetricsRequest, addr x)
-
-proc fromChecked*(T: type StorageCollectMetricsRequest, v: CborValue): StorageCollectMetricsRequest =
-  var r: StorageCollectMetricsRequest
-  runDec(stepDecStorageCollectMetricsRequest, v, addr r)
-  r
-
-proc stepEncStorageCollectMetricsResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageCollectMetricsResponseARMapFailureMap](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("failure")
-  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
-  inc k
-
-proc stepDecStorageCollectMetricsResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageCollectMetricsResponseARMapFailureMap](dst)
-  r[] = StorageCollectMetricsResponseARMapFailureMap()
-  let f1 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f1, addr r.failure)
-
-proc toCbor*(x: StorageCollectMetricsResponseARMapFailureMap): CborValue =
-  runEnc(stepEncStorageCollectMetricsResponseARMapFailureMap, addr x)
-
-proc fromChecked*(T: type StorageCollectMetricsResponseARMapFailureMap, v: CborValue): StorageCollectMetricsResponseARMapFailureMap =
-  var r: StorageCollectMetricsResponseARMapFailureMap
-  runDec(stepDecStorageCollectMetricsResponseARMapFailureMap, v, addr r)
-  r
-
-proc stepEncStorageCollectMetricsResponseARMapMetricsMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageCollectMetricsResponseARMapMetricsMap](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("metrics")
-  let a2 = newCborArray(x.metrics.len)
-  node.entries[k].value = a2
-  for i3 in 0 ..< x.metrics.len:
-    w.later(stepEncStorageMetric, addr x.metrics[i3], addr a2.items[i3])
-  inc k
-
-proc stepDecStorageCollectMetricsResponseARMapMetricsMap*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageCollectMetricsResponseARMapMetricsMap](dst)
-  r[] = StorageCollectMetricsResponseARMapMetricsMap()
-  let f4 = v.lookup("metrics").get
-  r.metrics.setLen(f4.items.len)
-  for i5 in 0 ..< f4.items.len:
-    w.later(stepDecStorageMetric, f4.items[i5], addr r.metrics[i5])
-
-proc toCbor*(x: StorageCollectMetricsResponseARMapMetricsMap): CborValue =
-  runEnc(stepEncStorageCollectMetricsResponseARMapMetricsMap, addr x)
-
-proc fromChecked*(T: type StorageCollectMetricsResponseARMapMetricsMap, v: CborValue): StorageCollectMetricsResponseARMapMetricsMap =
-  var r: StorageCollectMetricsResponseARMapMetricsMap
-  runDec(stepDecStorageCollectMetricsResponseARMapMetricsMap, v, addr r)
-  r
-
-proc stepEncStorageCollectMetricsResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageCollectMetricsResponse](src)
-  case x.kind
-  of StorageCollectMetricsResponseKind.Map_failure:
-    w.later(stepEncStorageCollectMetricsResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
-  of StorageCollectMetricsResponseKind.Map_metrics:
-    w.later(stepEncStorageCollectMetricsResponseARMapMetricsMap, addr x.arm_Map_metrics, addr dst[])
-
-proc stepDecStorageCollectMetricsResponse*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageCollectMetricsResponse](dst)
-  case generatedSchema().arm("storage.collect_metrics_response#", v)
-  of 0:
-    r[] = StorageCollectMetricsResponse(kind: StorageCollectMetricsResponseKind.Map_failure)
-    w.later(stepDecStorageCollectMetricsResponseARMapFailureMap, v, addr r.arm_Map_failure)
-  of 1:
-    r[] = StorageCollectMetricsResponse(kind: StorageCollectMetricsResponseKind.Map_metrics)
-    w.later(stepDecStorageCollectMetricsResponseARMapMetricsMap, v, addr r.arm_Map_metrics)
-  else:
-    raiseAssert "a checked value selects a known arm"
-
-proc toCbor*(x: StorageCollectMetricsResponse): CborValue =
-  runEnc(stepEncStorageCollectMetricsResponse, addr x)
-
-proc fromChecked*(T: type StorageCollectMetricsResponse, v: CborValue): StorageCollectMetricsResponse =
-  var r: StorageCollectMetricsResponse
-  runDec(stepDecStorageCollectMetricsResponse, v, addr r)
-  r
 
 proc stepEncStorageConnectRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
   let x {.used.} = cast[ptr StorageConnectRequest](src)
@@ -1694,10 +1899,10 @@ proc stepEncStorageConnectRequest*(w: var EncWork, src: pointer, dst: ptr CborVa
   var k = 0
   if x.addrs.isSome:
     node.entries[k].key = cbor("addrs")
-    let a6 = newCborArray(x.addrs.get.len)
-    node.entries[k].value = a6
-    for i7 in 0 ..< x.addrs.get.len:
-      a6.items[i7] = encStorageMultiaddr(x.addrs.get[i7])
+    let a1 = newCborArray(x.addrs.get.len)
+    node.entries[k].value = a1
+    for i2 in 0 ..< x.addrs.get.len:
+      a1.items[i2] = encStorageMultiaddr(x.addrs.get[i2])
     inc k
   node.entries[k].key = cbor("peer_id")
   node.entries[k].value = encStorageLibp2pPeerId(x.peer_id)
@@ -1706,12 +1911,12 @@ proc stepEncStorageConnectRequest*(w: var EncWork, src: pointer, dst: ptr CborVa
 proc stepDecStorageConnectRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageConnectRequest](dst)
   r[] = StorageConnectRequest()
-  let f8 = v.lookup("addrs")
-  if f8.isSome:
+  let f3 = v.lookup("addrs")
+  if f3.isSome:
     r.addrs = Opt.some(default(seq[StorageMultiaddr]))
-    r.addrs.get.setLen(f8.get.items.len)
-    for i9 in 0 ..< f8.get.items.len:
-      r.addrs.get[i9] = decStorageMultiaddr(f8.get.items[i9])
+    r.addrs.get.setLen(f3.get.items.len)
+    for i4 in 0 ..< f3.get.items.len:
+      r.addrs.get[i4] = decStorageMultiaddr(f3.get.items[i4])
   r.peer_id = decStorageLibp2pPeerId(v.lookup("peer_id").get)
 
 proc toCbor*(x: StorageConnectRequest): CborValue =
@@ -1751,8 +1956,8 @@ proc stepEncStorageConnectResponseARMapFailureMap*(w: var EncWork, src: pointer,
 proc stepDecStorageConnectResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageConnectResponseARMapFailureMap](dst)
   r[] = StorageConnectResponseARMapFailureMap()
-  let f10 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f10, addr r.failure)
+  let f5 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f5, addr r.failure)
 
 proc toCbor*(x: StorageConnectResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageConnectResponseARMapFailureMap, addr x)
@@ -1819,8 +2024,8 @@ proc stepEncStorageDataDirResponseARMapFailureMap*(w: var EncWork, src: pointer,
 proc stepDecStorageDataDirResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDataDirResponseARMapFailureMap](dst)
   r[] = StorageDataDirResponseARMapFailureMap()
-  let f11 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f11, addr r.failure)
+  let f6 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f6, addr r.failure)
 
 proc toCbor*(x: StorageDataDirResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDataDirResponseARMapFailureMap, addr x)
@@ -1903,10 +2108,10 @@ proc stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocal
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("addrs")
-  let a16 = newCborArray(x.addrs.len)
-  node.entries[k].value = a16
-  for i17 in 0 ..< x.addrs.len:
-    a16.items[i17] = encStorageMultiaddr(x.addrs[i17])
+  let a11 = newCborArray(x.addrs.len)
+  node.entries[k].value = a11
+  for i12 in 0 ..< x.addrs.len:
+    a11.items[i12] = encStorageMultiaddr(x.addrs[i12])
   inc k
   node.entries[k].key = cbor("peer_id")
   node.entries[k].value = encStorageLibp2pPeerId(x.peer_id)
@@ -1915,10 +2120,10 @@ proc stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocal
 proc stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap](dst)
   r[] = StorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap()
-  let f18 = v.lookup("addrs").get
-  r.addrs.setLen(f18.items.len)
-  for i19 in 0 ..< f18.items.len:
-    r.addrs[i19] = decStorageMultiaddr(f18.items[i19])
+  let f13 = v.lookup("addrs").get
+  r.addrs.setLen(f13.items.len)
+  for i14 in 0 ..< f13.items.len:
+    r.addrs[i14] = decStorageMultiaddr(f13.items[i14])
   r.peer_id = decStorageLibp2pPeerId(v.lookup("peer_id").get)
 
 proc toCbor*(x: StorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap): CborValue =
@@ -1938,21 +2143,21 @@ proc stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap*(
   w.later(stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap, addr x.local, addr node.entries[k].value)
   inc k
   node.entries[k].key = cbor("peers")
-  let a21 = newCborArray(x.peers.len)
-  node.entries[k].value = a21
-  for i22 in 0 ..< x.peers.len:
-    w.later(stepEncStorageRoutingPeer, addr x.peers[i22], addr a21.items[i22])
+  let a16 = newCborArray(x.peers.len)
+  node.entries[k].value = a16
+  for i17 in 0 ..< x.peers.len:
+    w.later(stepEncStorageRoutingPeer, addr x.peers[i17], addr a16.items[i17])
   inc k
 
 proc stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap](dst)
   r[] = StorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap()
-  let f20 = v.lookup("local").get
-  w.later(stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap, f20, addr r.local)
-  let f23 = v.lookup("peers").get
-  r.peers.setLen(f23.items.len)
-  for i24 in 0 ..< f23.items.len:
-    w.later(stepDecStorageRoutingPeer, f23.items[i24], addr r.peers[i24])
+  let f15 = v.lookup("local").get
+  w.later(stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableLocalMap, f15, addr r.local)
+  let f18 = v.lookup("peers").get
+  r.peers.setLen(f18.items.len)
+  for i19 in 0 ..< f18.items.len:
+    w.later(stepDecStorageRoutingPeer, f18.items[i19], addr r.peers[i19])
 
 proc toCbor*(x: StorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap): CborValue =
   runEnc(stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap, addr x)
@@ -1968,10 +2173,10 @@ proc stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprMap*(w: var EncWo
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("addrs")
-  let a12 = newCborArray(x.addrs.len)
-  node.entries[k].value = a12
-  for i13 in 0 ..< x.addrs.len:
-    a12.items[i13] = encStorageMultiaddr(x.addrs[i13])
+  let a7 = newCborArray(x.addrs.len)
+  node.entries[k].value = a7
+  for i8 in 0 ..< x.addrs.len:
+    a7.items[i8] = encStorageMultiaddr(x.addrs[i8])
   inc k
   node.entries[k].key = cbor("peer_id")
   node.entries[k].value = encStorageLibp2pPeerId(x.peer_id)
@@ -1986,13 +2191,13 @@ proc stepEncStorageDebugResponseARMapAddrsPeerIdRoutingTableSprMap*(w: var EncWo
 proc stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDebugResponseARMapAddrsPeerIdRoutingTableSprMap](dst)
   r[] = StorageDebugResponseARMapAddrsPeerIdRoutingTableSprMap()
-  let f14 = v.lookup("addrs").get
-  r.addrs.setLen(f14.items.len)
-  for i15 in 0 ..< f14.items.len:
-    r.addrs[i15] = decStorageMultiaddr(f14.items[i15])
+  let f9 = v.lookup("addrs").get
+  r.addrs.setLen(f9.items.len)
+  for i10 in 0 ..< f9.items.len:
+    r.addrs[i10] = decStorageMultiaddr(f9.items[i10])
   r.peer_id = decStorageLibp2pPeerId(v.lookup("peer_id").get)
-  let f25 = v.lookup("routing_table").get
-  w.later(stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap, f25, addr r.routing_table)
+  let f20 = v.lookup("routing_table").get
+  w.later(stepDecStorageDebugResponseARMapAddrsPeerIdRoutingTableSprRoutingTableMap, f20, addr r.routing_table)
   r.spr = v.lookup("spr").get.text
 
 proc toCbor*(x: StorageDebugResponseARMapAddrsPeerIdRoutingTableSprMap): CborValue =
@@ -2015,8 +2220,8 @@ proc stepEncStorageDebugResponseARMapFailureMap*(w: var EncWork, src: pointer, d
 proc stepDecStorageDebugResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDebugResponseARMapFailureMap](dst)
   r[] = StorageDebugResponseARMapFailureMap()
-  let f26 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f26, addr r.failure)
+  let f21 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f21, addr r.failure)
 
 proc toCbor*(x: StorageDebugResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDebugResponseARMapFailureMap, addr x)
@@ -2105,8 +2310,8 @@ proc stepEncStorageDownloadCancelResponseARMapFailureMap*(w: var EncWork, src: p
 proc stepDecStorageDownloadCancelResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadCancelResponseARMapFailureMap](dst)
   r[] = StorageDownloadCancelResponseARMapFailureMap()
-  let f27 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f27, addr r.failure)
+  let f22 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f22, addr r.failure)
 
 proc toCbor*(x: StorageDownloadCancelResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDownloadCancelResponseARMapFailureMap, addr x)
@@ -2163,9 +2368,9 @@ proc stepEncStorageDownloadChunkRequest*(w: var EncWork, src: pointer, dst: ptr 
 proc stepDecStorageDownloadChunkRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadChunkRequest](dst)
   r[] = StorageDownloadChunkRequest()
-  let f28 = v.lookup("max")
-  if f28.isSome:
-    r.max = Opt.some(uint32(f28.get.uint))
+  let f23 = v.lookup("max")
+  if f23.isSome:
+    r.max = Opt.some(uint32(f23.get.uint))
   r.session = decStorageSession(v.lookup("session").get)
 
 proc toCbor*(x: StorageDownloadChunkRequest): CborValue =
@@ -2214,8 +2419,8 @@ proc stepEncStorageDownloadChunkResponseARMapFailureMap*(w: var EncWork, src: po
 proc stepDecStorageDownloadChunkResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadChunkResponseARMapFailureMap](dst)
   r[] = StorageDownloadChunkResponseARMapFailureMap()
-  let f29 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f29, addr r.failure)
+  let f24 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f24, addr r.failure)
 
 proc toCbor*(x: StorageDownloadChunkResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDownloadChunkResponseARMapFailureMap, addr x)
@@ -2279,12 +2484,12 @@ proc stepDecStorageDownloadInitRequest*(w: var DecWork, v: CborValue, dst: point
   let r = cast[ptr StorageDownloadInitRequest](dst)
   r[] = StorageDownloadInitRequest()
   r.cid = decStorageCid(v.lookup("cid").get)
-  let f30 = v.lookup("local")
-  if f30.isSome:
-    r.local = Opt.some(asBool(f30.get))
-  let f31 = v.lookup("private")
-  if f31.isSome:
-    r.private = Opt.some(asBool(f31.get))
+  let f25 = v.lookup("local")
+  if f25.isSome:
+    r.local = Opt.some(asBool(f25.get))
+  let f26 = v.lookup("private")
+  if f26.isSome:
+    r.private = Opt.some(asBool(f26.get))
 
 proc toCbor*(x: StorageDownloadInitRequest): CborValue =
   runEnc(stepEncStorageDownloadInitRequest, addr x)
@@ -2306,8 +2511,8 @@ proc stepEncStorageDownloadInitResponseARMapFailureMap*(w: var EncWork, src: poi
 proc stepDecStorageDownloadInitResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadInitResponseARMapFailureMap](dst)
   r[] = StorageDownloadInitResponseARMapFailureMap()
-  let f32 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f32, addr r.failure)
+  let f27 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f27, addr r.failure)
 
 proc toCbor*(x: StorageDownloadInitResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDownloadInitResponseARMapFailureMap, addr x)
@@ -2391,9 +2596,9 @@ proc stepDecStorageDownloadManifestRequest*(w: var DecWork, v: CborValue, dst: p
   let r = cast[ptr StorageDownloadManifestRequest](dst)
   r[] = StorageDownloadManifestRequest()
   r.cid = decStorageCid(v.lookup("cid").get)
-  let f33 = v.lookup("private")
-  if f33.isSome:
-    r.private = Opt.some(asBool(f33.get))
+  let f28 = v.lookup("private")
+  if f28.isSome:
+    r.private = Opt.some(asBool(f28.get))
 
 proc toCbor*(x: StorageDownloadManifestRequest): CborValue =
   runEnc(stepEncStorageDownloadManifestRequest, addr x)
@@ -2436,12 +2641,12 @@ proc stepDecStorageDownloadManifestResponseARMapBlockSizeDatasetSizeTreeCidMap*(
   r[] = StorageDownloadManifestResponseARMapBlockSizeDatasetSizeTreeCidMap()
   r.block_size = uint32(v.lookup("block_size").get.uint)
   r.dataset_size = uint64(v.lookup("dataset_size").get.uint)
-  let f34 = v.lookup("filename")
-  if f34.isSome:
-    r.filename = Opt.some(f34.get.text)
-  let f35 = v.lookup("mimetype")
-  if f35.isSome:
-    r.mimetype = Opt.some(f35.get.text)
+  let f29 = v.lookup("filename")
+  if f29.isSome:
+    r.filename = Opt.some(f29.get.text)
+  let f30 = v.lookup("mimetype")
+  if f30.isSome:
+    r.mimetype = Opt.some(f30.get.text)
   r.tree_cid = decStorageCid(v.lookup("tree_cid").get)
 
 proc toCbor*(x: StorageDownloadManifestResponseARMapBlockSizeDatasetSizeTreeCidMap): CborValue =
@@ -2464,8 +2669,8 @@ proc stepEncStorageDownloadManifestResponseARMapFailureMap*(w: var EncWork, src:
 proc stepDecStorageDownloadManifestResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadManifestResponseARMapFailureMap](dst)
   r[] = StorageDownloadManifestResponseARMapFailureMap()
-  let f36 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f36, addr r.failure)
+  let f31 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f31, addr r.failure)
 
 proc toCbor*(x: StorageDownloadManifestResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDownloadManifestResponseARMapFailureMap, addr x)
@@ -2523,9 +2728,9 @@ proc stepDecStorageDownloadProgressEvent*(w: var DecWork, v: CborValue, dst: poi
   let r = cast[ptr StorageDownloadProgressEvent](dst)
   r[] = StorageDownloadProgressEvent()
   r.bytes = uint64(v.lookup("bytes").get.uint)
-  let f37 = v.lookup("total")
-  if f37.isSome:
-    r.total = Opt.some(uint64(f37.get.uint))
+  let f32 = v.lookup("total")
+  if f32.isSome:
+    r.total = Opt.some(uint64(f32.get.uint))
 
 proc toCbor*(x: StorageDownloadProgressEvent): CborValue =
   runEnc(stepEncStorageDownloadProgressEvent, addr x)
@@ -2569,17 +2774,17 @@ proc stepEncStorageDownloadToFileRequest*(w: var EncWork, src: pointer, dst: ptr
 proc stepDecStorageDownloadToFileRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadToFileRequest](dst)
   r[] = StorageDownloadToFileRequest()
-  let f38 = v.lookup("chunk_size")
-  if f38.isSome:
-    r.chunk_size = Opt.some(uint32(f38.get.uint))
+  let f33 = v.lookup("chunk_size")
+  if f33.isSome:
+    r.chunk_size = Opt.some(uint32(f33.get.uint))
   r.cid = decStorageCid(v.lookup("cid").get)
-  let f39 = v.lookup("local")
-  if f39.isSome:
-    r.local = Opt.some(asBool(f39.get))
+  let f34 = v.lookup("local")
+  if f34.isSome:
+    r.local = Opt.some(asBool(f34.get))
   r.path = v.lookup("path").get.text
-  let f40 = v.lookup("private")
-  if f40.isSome:
-    r.private = Opt.some(asBool(f40.get))
+  let f35 = v.lookup("private")
+  if f35.isSome:
+    r.private = Opt.some(asBool(f35.get))
 
 proc toCbor*(x: StorageDownloadToFileRequest): CborValue =
   runEnc(stepEncStorageDownloadToFileRequest, addr x)
@@ -2623,8 +2828,8 @@ proc stepEncStorageDownloadToFileResponseARMapFailureMap*(w: var EncWork, src: p
 proc stepDecStorageDownloadToFileResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageDownloadToFileResponseARMapFailureMap](dst)
   r[] = StorageDownloadToFileResponseARMapFailureMap()
-  let f41 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f41, addr r.failure)
+  let f36 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f36, addr r.failure)
 
 proc toCbor*(x: StorageDownloadToFileResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageDownloadToFileResponseARMapFailureMap, addr x)
@@ -2718,8 +2923,8 @@ proc stepEncStorageExistsResponseARMapFailureMap*(w: var EncWork, src: pointer, 
 proc stepDecStorageExistsResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageExistsResponseARMapFailureMap](dst)
   r[] = StorageExistsResponseARMapFailureMap()
-  let f42 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f42, addr r.failure)
+  let f37 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f37, addr r.failure)
 
 proc toCbor*(x: StorageExistsResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageExistsResponseARMapFailureMap, addr x)
@@ -2776,11 +2981,11 @@ proc stepEncStorageFailure*(w: var EncWork, src: pointer, dst: ptr CborValue) =
 proc stepDecStorageFailure*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageFailure](dst)
   r[] = StorageFailure()
-  let f43 = v.lookup("code").get
-  w.later(stepDecStorageFailureCode, f43, addr r.code)
-  let f44 = v.lookup("detail")
-  if f44.isSome:
-    r.detail = Opt.some(f44.get.text)
+  let f38 = v.lookup("code").get
+  w.later(stepDecStorageFailureCode, f38, addr r.code)
+  let f39 = v.lookup("detail")
+  if f39.isSome:
+    r.detail = Opt.some(f39.get.text)
 
 proc toCbor*(x: StorageFailure): CborValue =
   runEnc(stepEncStorageFailure, addr x)
@@ -2935,8 +3140,8 @@ proc stepEncStorageFetchCancelResponseARMapFailureMap*(w: var EncWork, src: poin
 proc stepDecStorageFetchCancelResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageFetchCancelResponseARMapFailureMap](dst)
   r[] = StorageFetchCancelResponseARMapFailureMap()
-  let f45 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f45, addr r.failure)
+  let f40 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f40, addr r.failure)
 
 proc toCbor*(x: StorageFetchCancelResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageFetchCancelResponseARMapFailureMap, addr x)
@@ -2994,9 +3199,9 @@ proc stepDecStorageFetchRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageFetchRequest](dst)
   r[] = StorageFetchRequest()
   r.cid = decStorageCid(v.lookup("cid").get)
-  let f46 = v.lookup("private")
-  if f46.isSome:
-    r.private = Opt.some(asBool(f46.get))
+  let f41 = v.lookup("private")
+  if f41.isSome:
+    r.private = Opt.some(asBool(f41.get))
 
 proc toCbor*(x: StorageFetchRequest): CborValue =
   runEnc(stepEncStorageFetchRequest, addr x)
@@ -3040,8 +3245,8 @@ proc stepEncStorageFetchResponseARMapFailureMap*(w: var EncWork, src: pointer, d
 proc stepDecStorageFetchResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageFetchResponseARMapFailureMap](dst)
   r[] = StorageFetchResponseARMapFailureMap()
-  let f47 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f47, addr r.failure)
+  let f42 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f42, addr r.failure)
 
 proc toCbor*(x: StorageFetchResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageFetchResponseARMapFailureMap, addr x)
@@ -3147,8 +3352,8 @@ proc stepEncStorageFetchStatusResponseARMapFailureMap*(w: var EncWork, src: poin
 proc stepDecStorageFetchStatusResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageFetchStatusResponseARMapFailureMap](dst)
   r[] = StorageFetchStatusResponseARMapFailureMap()
-  let f48 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f48, addr r.failure)
+  let f43 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f43, addr r.failure)
 
 proc toCbor*(x: StorageFetchStatusResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageFetchStatusResponseARMapFailureMap, addr x)
@@ -3242,8 +3447,8 @@ proc stepEncStorageGetAdvertiseResponseARMapFailureMap*(w: var EncWork, src: poi
 proc stepDecStorageGetAdvertiseResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageGetAdvertiseResponseARMapFailureMap](dst)
   r[] = StorageGetAdvertiseResponseARMapFailureMap()
-  let f49 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f49, addr r.failure)
+  let f44 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f44, addr r.failure)
 
 proc toCbor*(x: StorageGetAdvertiseResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageGetAdvertiseResponseARMapFailureMap, addr x)
@@ -3316,8 +3521,8 @@ proc stepEncStorageLibraryVersionResponseARMapFailureMap*(w: var EncWork, src: p
 proc stepDecStorageLibraryVersionResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageLibraryVersionResponseARMapFailureMap](dst)
   r[] = StorageLibraryVersionResponseARMapFailureMap()
-  let f50 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f50, addr r.failure)
+  let f45 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f45, addr r.failure)
 
 proc toCbor*(x: StorageLibraryVersionResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageLibraryVersionResponseARMapFailureMap, addr x)
@@ -3460,12 +3665,12 @@ proc stepDecStorageManifestEntry*(w: var DecWork, v: CborValue, dst: pointer) =
   r[] = StorageManifestEntry()
   r.cid = decStorageCid(v.lookup("cid").get)
   r.dataset_size = uint64(v.lookup("dataset_size").get.uint)
-  let f51 = v.lookup("filename")
-  if f51.isSome:
-    r.filename = Opt.some(f51.get.text)
-  let f52 = v.lookup("mimetype")
-  if f52.isSome:
-    r.mimetype = Opt.some(f52.get.text)
+  let f46 = v.lookup("filename")
+  if f46.isSome:
+    r.filename = Opt.some(f46.get.text)
+  let f47 = v.lookup("mimetype")
+  if f47.isSome:
+    r.mimetype = Opt.some(f47.get.text)
   r.tree_cid = decStorageCid(v.lookup("tree_cid").get)
 
 proc toCbor*(x: StorageManifestEntry): CborValue =
@@ -3498,12 +3703,12 @@ proc stepEncStorageManifestsRequest*(w: var EncWork, src: pointer, dst: ptr Cbor
 proc stepDecStorageManifestsRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageManifestsRequest](dst)
   r[] = StorageManifestsRequest()
-  let f53 = v.lookup("after")
-  if f53.isSome:
-    r.after = Opt.some(decStorageCid(f53.get))
-  let f54 = v.lookup("limit")
-  if f54.isSome:
-    r.limit = Opt.some(uint16(f54.get.uint))
+  let f48 = v.lookup("after")
+  if f48.isSome:
+    r.after = Opt.some(decStorageCid(f48.get))
+  let f49 = v.lookup("limit")
+  if f49.isSome:
+    r.limit = Opt.some(uint16(f49.get.uint))
 
 proc toCbor*(x: StorageManifestsRequest): CborValue =
   runEnc(stepEncStorageManifestsRequest, addr x)
@@ -3525,8 +3730,8 @@ proc stepEncStorageManifestsResponseARMapFailureMap*(w: var EncWork, src: pointe
 proc stepDecStorageManifestsResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageManifestsResponseARMapFailureMap](dst)
   r[] = StorageManifestsResponseARMapFailureMap()
-  let f55 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f55, addr r.failure)
+  let f50 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f50, addr r.failure)
 
 proc toCbor*(x: StorageManifestsResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageManifestsResponseARMapFailureMap, addr x)
@@ -3545,10 +3750,10 @@ proc stepEncStorageManifestsResponseARMapManifestsMap*(w: var EncWork, src: poin
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("manifests")
-  let a56 = newCborArray(x.manifests.len)
-  node.entries[k].value = a56
-  for i57 in 0 ..< x.manifests.len:
-    w.later(stepEncStorageManifestEntry, addr x.manifests[i57], addr a56.items[i57])
+  let a51 = newCborArray(x.manifests.len)
+  node.entries[k].value = a51
+  for i52 in 0 ..< x.manifests.len:
+    w.later(stepEncStorageManifestEntry, addr x.manifests[i52], addr a51.items[i52])
   inc k
   if x.next.isSome:
     node.entries[k].key = cbor("next")
@@ -3558,13 +3763,13 @@ proc stepEncStorageManifestsResponseARMapManifestsMap*(w: var EncWork, src: poin
 proc stepDecStorageManifestsResponseARMapManifestsMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageManifestsResponseARMapManifestsMap](dst)
   r[] = StorageManifestsResponseARMapManifestsMap()
-  let f58 = v.lookup("manifests").get
-  r.manifests.setLen(f58.items.len)
-  for i59 in 0 ..< f58.items.len:
-    w.later(stepDecStorageManifestEntry, f58.items[i59], addr r.manifests[i59])
-  let f60 = v.lookup("next")
-  if f60.isSome:
-    r.next = Opt.some(decStorageCid(f60.get))
+  let f53 = v.lookup("manifests").get
+  r.manifests.setLen(f53.items.len)
+  for i54 in 0 ..< f53.items.len:
+    w.later(stepDecStorageManifestEntry, f53.items[i54], addr r.manifests[i54])
+  let f55 = v.lookup("next")
+  if f55.isSome:
+    r.next = Opt.some(decStorageCid(f55.get))
 
 proc toCbor*(x: StorageManifestsResponseARMapManifestsMap): CborValue =
   runEnc(stepEncStorageManifestsResponseARMapManifestsMap, addr x)
@@ -3602,111 +3807,6 @@ proc fromChecked*(T: type StorageManifestsResponse, v: CborValue): StorageManife
   runDec(stepDecStorageManifestsResponse, v, addr r)
   r
 
-proc stepEncStorageMetricKindChoice*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageMetricKindChoice](src)
-  case x.kind
-  of StorageMetricKindChoiceKind.Counter:
-    dst[] = cbor("counter")
-  of StorageMetricKindChoiceKind.Gauge:
-    dst[] = cbor("gauge")
-  of StorageMetricKindChoiceKind.Histogram:
-    dst[] = cbor("histogram")
-  of StorageMetricKindChoiceKind.Summary:
-    dst[] = cbor("summary")
-
-proc stepDecStorageMetricKindChoice*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageMetricKindChoice](dst)
-  case generatedSchema().arm("storage.metric#kind", v)
-  of 0:
-    r[] = StorageMetricKindChoice(kind: StorageMetricKindChoiceKind.Gauge)
-  of 1:
-    r[] = StorageMetricKindChoice(kind: StorageMetricKindChoiceKind.Counter)
-  of 2:
-    r[] = StorageMetricKindChoice(kind: StorageMetricKindChoiceKind.Summary)
-  of 3:
-    r[] = StorageMetricKindChoice(kind: StorageMetricKindChoiceKind.Histogram)
-  else:
-    raiseAssert "a checked value selects a known arm"
-
-proc toCbor*(x: StorageMetricKindChoice): CborValue =
-  runEnc(stepEncStorageMetricKindChoice, addr x)
-
-proc fromChecked*(T: type StorageMetricKindChoice, v: CborValue): StorageMetricKindChoice =
-  var r: StorageMetricKindChoice
-  runDec(stepDecStorageMetricKindChoice, v, addr r)
-  r
-
-proc stepEncStorageMetric*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageMetric](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](5))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("help")
-  node.entries[k].value = cbor(x.help)
-  inc k
-  node.entries[k].key = cbor("kind")
-  w.later(stepEncStorageMetricKindChoice, addr x.kind, addr node.entries[k].value)
-  inc k
-  node.entries[k].key = cbor("labels")
-  let a62 = newCborArray(x.labels.len)
-  node.entries[k].value = a62
-  for i63 in 0 ..< x.labels.len:
-    w.later(stepEncStorageMetricLabel, addr x.labels[i63], addr a62.items[i63])
-  inc k
-  node.entries[k].key = cbor("name")
-  node.entries[k].value = cbor(x.name)
-  inc k
-  node.entries[k].key = cbor("value")
-  node.entries[k].value = cbor(x.value)
-  inc k
-
-proc stepDecStorageMetric*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageMetric](dst)
-  r[] = StorageMetric()
-  r.help = v.lookup("help").get.text
-  let f61 = v.lookup("kind").get
-  w.later(stepDecStorageMetricKindChoice, f61, addr r.kind)
-  let f64 = v.lookup("labels").get
-  r.labels.setLen(f64.items.len)
-  for i65 in 0 ..< f64.items.len:
-    w.later(stepDecStorageMetricLabel, f64.items[i65], addr r.labels[i65])
-  r.name = v.lookup("name").get.text
-  r.value = v.lookup("value").get.text
-
-proc toCbor*(x: StorageMetric): CborValue =
-  runEnc(stepEncStorageMetric, addr x)
-
-proc fromChecked*(T: type StorageMetric, v: CborValue): StorageMetric =
-  var r: StorageMetric
-  runDec(stepDecStorageMetric, v, addr r)
-  r
-
-proc stepEncStorageMetricLabel*(w: var EncWork, src: pointer, dst: ptr CborValue) =
-  let x {.used.} = cast[ptr StorageMetricLabel](src)
-  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](2))
-  dst[] = node
-  var k = 0
-  node.entries[k].key = cbor("name")
-  node.entries[k].value = cbor(x.name)
-  inc k
-  node.entries[k].key = cbor("value")
-  node.entries[k].value = cbor(x.value)
-  inc k
-
-proc stepDecStorageMetricLabel*(w: var DecWork, v: CborValue, dst: pointer) =
-  let r = cast[ptr StorageMetricLabel](dst)
-  r[] = StorageMetricLabel()
-  r.name = v.lookup("name").get.text
-  r.value = v.lookup("value").get.text
-
-proc toCbor*(x: StorageMetricLabel): CborValue =
-  runEnc(stepEncStorageMetricLabel, addr x)
-
-proc fromChecked*(T: type StorageMetricLabel, v: CborValue): StorageMetricLabel =
-  var r: StorageMetricLabel
-  runDec(stepDecStorageMetricLabel, v, addr r)
-  r
-
 proc stepEncStorageModuleVersionRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
   let x {.used.} = cast[ptr StorageModuleVersionRequest](src)
   let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
@@ -3736,8 +3836,8 @@ proc stepEncStorageModuleVersionResponseARMapFailureMap*(w: var EncWork, src: po
 proc stepDecStorageModuleVersionResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageModuleVersionResponseARMapFailureMap](dst)
   r[] = StorageModuleVersionResponseARMapFailureMap()
-  let f66 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f66, addr r.failure)
+  let f56 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f56, addr r.failure)
 
 proc toCbor*(x: StorageModuleVersionResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageModuleVersionResponseARMapFailureMap, addr x)
@@ -3803,6 +3903,608 @@ proc encStorageMultiaddr*(x: StorageMultiaddr): CborValue =
 proc decStorageMultiaddr*(v: CborValue): StorageMultiaddr =
   v.text
 
+proc stepEncStorageNameIsKeyRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameIsKeyRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("name_key")
+  node.entries[k].value = cbor(x.name_key)
+  inc k
+
+proc stepDecStorageNameIsKeyRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameIsKeyRequest](dst)
+  r[] = StorageNameIsKeyRequest()
+  r.name_key = v.lookup("name_key").get.text
+
+proc toCbor*(x: StorageNameIsKeyRequest): CborValue =
+  runEnc(stepEncStorageNameIsKeyRequest, addr x)
+
+proc fromChecked*(T: type StorageNameIsKeyRequest, v: CborValue): StorageNameIsKeyRequest =
+  var r: StorageNameIsKeyRequest
+  runDec(stepDecStorageNameIsKeyRequest, v, addr r)
+  r
+
+proc stepEncStorageNameIsKeyResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameIsKeyResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecStorageNameIsKeyResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameIsKeyResponseARMapFailureMap](dst)
+  r[] = StorageNameIsKeyResponseARMapFailureMap()
+  let f57 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f57, addr r.failure)
+
+proc toCbor*(x: StorageNameIsKeyResponseARMapFailureMap): CborValue =
+  runEnc(stepEncStorageNameIsKeyResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type StorageNameIsKeyResponseARMapFailureMap, v: CborValue): StorageNameIsKeyResponseARMapFailureMap =
+  var r: StorageNameIsKeyResponseARMapFailureMap
+  runDec(stepDecStorageNameIsKeyResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncStorageNameIsKeyResponseARMapIsKeyMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameIsKeyResponseARMapIsKeyMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("is_key")
+  node.entries[k].value = cbor(x.is_key)
+  inc k
+
+proc stepDecStorageNameIsKeyResponseARMapIsKeyMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameIsKeyResponseARMapIsKeyMap](dst)
+  r[] = StorageNameIsKeyResponseARMapIsKeyMap()
+  r.is_key = asBool(v.lookup("is_key").get)
+
+proc toCbor*(x: StorageNameIsKeyResponseARMapIsKeyMap): CborValue =
+  runEnc(stepEncStorageNameIsKeyResponseARMapIsKeyMap, addr x)
+
+proc fromChecked*(T: type StorageNameIsKeyResponseARMapIsKeyMap, v: CborValue): StorageNameIsKeyResponseARMapIsKeyMap =
+  var r: StorageNameIsKeyResponseARMapIsKeyMap
+  runDec(stepDecStorageNameIsKeyResponseARMapIsKeyMap, v, addr r)
+  r
+
+proc stepEncStorageNameIsKeyResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameIsKeyResponse](src)
+  case x.kind
+  of StorageNameIsKeyResponseKind.Map_failure:
+    w.later(stepEncStorageNameIsKeyResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+  of StorageNameIsKeyResponseKind.Map_is_key:
+    w.later(stepEncStorageNameIsKeyResponseARMapIsKeyMap, addr x.arm_Map_is_key, addr dst[])
+
+proc stepDecStorageNameIsKeyResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameIsKeyResponse](dst)
+  case generatedSchema().arm("storage.name_is_key_response#", v)
+  of 0:
+    r[] = StorageNameIsKeyResponse(kind: StorageNameIsKeyResponseKind.Map_is_key)
+    w.later(stepDecStorageNameIsKeyResponseARMapIsKeyMap, v, addr r.arm_Map_is_key)
+  of 1:
+    r[] = StorageNameIsKeyResponse(kind: StorageNameIsKeyResponseKind.Map_failure)
+    w.later(stepDecStorageNameIsKeyResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: StorageNameIsKeyResponse): CborValue =
+  runEnc(stepEncStorageNameIsKeyResponse, addr x)
+
+proc fromChecked*(T: type StorageNameIsKeyResponse, v: CborValue): StorageNameIsKeyResponse =
+  var r: StorageNameIsKeyResponse
+  runDec(stepDecStorageNameIsKeyResponse, v, addr r)
+  r
+
+proc encStorageNameKey*(x: StorageNameKey): CborValue =
+  cbor(x)
+
+proc decStorageNameKey*(v: CborValue): StorageNameKey =
+  v.text
+
+proc encStorageNameLabel*(x: StorageNameLabel): CborValue =
+  cbor(x)
+
+proc decStorageNameLabel*(v: CborValue): StorageNameLabel =
+  v.text
+
+proc stepEncStorageNamePublishRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNamePublishRequest](src)
+  var n = 2
+  if x.seqnum.isSome:
+    inc n
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](n))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("cid")
+  node.entries[k].value = encStorageCid(x.cid)
+  inc k
+  node.entries[k].key = cbor("label")
+  node.entries[k].value = encStorageNameLabel(x.label)
+  inc k
+  if x.seqnum.isSome:
+    node.entries[k].key = cbor("seqnum")
+    node.entries[k].value = cbor(uint64(x.seqnum.get))
+    inc k
+
+proc stepDecStorageNamePublishRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNamePublishRequest](dst)
+  r[] = StorageNamePublishRequest()
+  r.cid = decStorageCid(v.lookup("cid").get)
+  r.label = decStorageNameLabel(v.lookup("label").get)
+  let f58 = v.lookup("seqnum")
+  if f58.isSome:
+    r.seqnum = Opt.some(uint64(f58.get.uint))
+
+proc toCbor*(x: StorageNamePublishRequest): CborValue =
+  runEnc(stepEncStorageNamePublishRequest, addr x)
+
+proc fromChecked*(T: type StorageNamePublishRequest, v: CborValue): StorageNamePublishRequest =
+  var r: StorageNamePublishRequest
+  runDec(stepDecStorageNamePublishRequest, v, addr r)
+  r
+
+proc stepEncStorageNamePublishResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNamePublishResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecStorageNamePublishResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNamePublishResponseARMapFailureMap](dst)
+  r[] = StorageNamePublishResponseARMapFailureMap()
+  let f59 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f59, addr r.failure)
+
+proc toCbor*(x: StorageNamePublishResponseARMapFailureMap): CborValue =
+  runEnc(stepEncStorageNamePublishResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type StorageNamePublishResponseARMapFailureMap, v: CborValue): StorageNamePublishResponseARMapFailureMap =
+  var r: StorageNamePublishResponseARMapFailureMap
+  runDec(stepDecStorageNamePublishResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncStorageNamePublishResponseARMapNameKeyMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNamePublishResponseARMapNameKeyMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("name_key")
+  node.entries[k].value = encStorageNameKey(x.name_key)
+  inc k
+
+proc stepDecStorageNamePublishResponseARMapNameKeyMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNamePublishResponseARMapNameKeyMap](dst)
+  r[] = StorageNamePublishResponseARMapNameKeyMap()
+  r.name_key = decStorageNameKey(v.lookup("name_key").get)
+
+proc toCbor*(x: StorageNamePublishResponseARMapNameKeyMap): CborValue =
+  runEnc(stepEncStorageNamePublishResponseARMapNameKeyMap, addr x)
+
+proc fromChecked*(T: type StorageNamePublishResponseARMapNameKeyMap, v: CborValue): StorageNamePublishResponseARMapNameKeyMap =
+  var r: StorageNamePublishResponseARMapNameKeyMap
+  runDec(stepDecStorageNamePublishResponseARMapNameKeyMap, v, addr r)
+  r
+
+proc stepEncStorageNamePublishResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNamePublishResponse](src)
+  case x.kind
+  of StorageNamePublishResponseKind.Map_failure:
+    w.later(stepEncStorageNamePublishResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+  of StorageNamePublishResponseKind.Map_name_key:
+    w.later(stepEncStorageNamePublishResponseARMapNameKeyMap, addr x.arm_Map_name_key, addr dst[])
+
+proc stepDecStorageNamePublishResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNamePublishResponse](dst)
+  case generatedSchema().arm("storage.name_publish_response#", v)
+  of 0:
+    r[] = StorageNamePublishResponse(kind: StorageNamePublishResponseKind.Map_failure)
+    w.later(stepDecStorageNamePublishResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  of 1:
+    r[] = StorageNamePublishResponse(kind: StorageNamePublishResponseKind.Map_name_key)
+    w.later(stepDecStorageNamePublishResponseARMapNameKeyMap, v, addr r.arm_Map_name_key)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: StorageNamePublishResponse): CborValue =
+  runEnc(stepEncStorageNamePublishResponse, addr x)
+
+proc fromChecked*(T: type StorageNamePublishResponse, v: CborValue): StorageNamePublishResponse =
+  var r: StorageNamePublishResponse
+  runDec(stepDecStorageNamePublishResponse, v, addr r)
+  r
+
+proc stepEncStorageNameRefreshRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameRefreshRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("name_key")
+  node.entries[k].value = encStorageNameKey(x.name_key)
+  inc k
+
+proc stepDecStorageNameRefreshRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameRefreshRequest](dst)
+  r[] = StorageNameRefreshRequest()
+  r.name_key = decStorageNameKey(v.lookup("name_key").get)
+
+proc toCbor*(x: StorageNameRefreshRequest): CborValue =
+  runEnc(stepEncStorageNameRefreshRequest, addr x)
+
+proc fromChecked*(T: type StorageNameRefreshRequest, v: CborValue): StorageNameRefreshRequest =
+  var r: StorageNameRefreshRequest
+  runDec(stepDecStorageNameRefreshRequest, v, addr r)
+  r
+
+proc stepEncStorageNameRefreshResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameRefreshResponseARMapMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
+  dst[] = node
+
+proc stepDecStorageNameRefreshResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameRefreshResponseARMapMap](dst)
+  r[] = StorageNameRefreshResponseARMapMap()
+
+proc toCbor*(x: StorageNameRefreshResponseARMapMap): CborValue =
+  runEnc(stepEncStorageNameRefreshResponseARMapMap, addr x)
+
+proc fromChecked*(T: type StorageNameRefreshResponseARMapMap, v: CborValue): StorageNameRefreshResponseARMapMap =
+  var r: StorageNameRefreshResponseARMapMap
+  runDec(stepDecStorageNameRefreshResponseARMapMap, v, addr r)
+  r
+
+proc stepEncStorageNameRefreshResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameRefreshResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecStorageNameRefreshResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameRefreshResponseARMapFailureMap](dst)
+  r[] = StorageNameRefreshResponseARMapFailureMap()
+  let f60 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f60, addr r.failure)
+
+proc toCbor*(x: StorageNameRefreshResponseARMapFailureMap): CborValue =
+  runEnc(stepEncStorageNameRefreshResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type StorageNameRefreshResponseARMapFailureMap, v: CborValue): StorageNameRefreshResponseARMapFailureMap =
+  var r: StorageNameRefreshResponseARMapFailureMap
+  runDec(stepDecStorageNameRefreshResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncStorageNameRefreshResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameRefreshResponse](src)
+  case x.kind
+  of StorageNameRefreshResponseKind.Map:
+    w.later(stepEncStorageNameRefreshResponseARMapMap, addr x.arm_Map, addr dst[])
+  of StorageNameRefreshResponseKind.Map_failure:
+    w.later(stepEncStorageNameRefreshResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+
+proc stepDecStorageNameRefreshResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameRefreshResponse](dst)
+  case generatedSchema().arm("storage.name_refresh_response#", v)
+  of 0:
+    r[] = StorageNameRefreshResponse(kind: StorageNameRefreshResponseKind.Map)
+    w.later(stepDecStorageNameRefreshResponseARMapMap, v, addr r.arm_Map)
+  of 1:
+    r[] = StorageNameRefreshResponse(kind: StorageNameRefreshResponseKind.Map_failure)
+    w.later(stepDecStorageNameRefreshResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: StorageNameRefreshResponse): CborValue =
+  runEnc(stepEncStorageNameRefreshResponse, addr x)
+
+proc fromChecked*(T: type StorageNameRefreshResponse, v: CborValue): StorageNameRefreshResponse =
+  var r: StorageNameRefreshResponse
+  runDec(stepDecStorageNameRefreshResponse, v, addr r)
+  r
+
+proc stepEncStorageNameResolveKeyRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveKeyRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](2))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("label")
+  node.entries[k].value = encStorageNameLabel(x.label)
+  inc k
+  node.entries[k].key = cbor("peer_id")
+  node.entries[k].value = encStorageLibp2pPeerId(x.peer_id)
+  inc k
+
+proc stepDecStorageNameResolveKeyRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveKeyRequest](dst)
+  r[] = StorageNameResolveKeyRequest()
+  r.label = decStorageNameLabel(v.lookup("label").get)
+  r.peer_id = decStorageLibp2pPeerId(v.lookup("peer_id").get)
+
+proc toCbor*(x: StorageNameResolveKeyRequest): CborValue =
+  runEnc(stepEncStorageNameResolveKeyRequest, addr x)
+
+proc fromChecked*(T: type StorageNameResolveKeyRequest, v: CborValue): StorageNameResolveKeyRequest =
+  var r: StorageNameResolveKeyRequest
+  runDec(stepDecStorageNameResolveKeyRequest, v, addr r)
+  r
+
+proc stepEncStorageNameResolveKeyResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveKeyResponseARMapMap](src)
+  var n = 0
+  if x.cid.isSome:
+    inc n
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](n))
+  dst[] = node
+  var k = 0
+  if x.cid.isSome:
+    node.entries[k].key = cbor("cid")
+    node.entries[k].value = encStorageCid(x.cid.get)
+    inc k
+
+proc stepDecStorageNameResolveKeyResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveKeyResponseARMapMap](dst)
+  r[] = StorageNameResolveKeyResponseARMapMap()
+  let f61 = v.lookup("cid")
+  if f61.isSome:
+    r.cid = Opt.some(decStorageCid(f61.get))
+
+proc toCbor*(x: StorageNameResolveKeyResponseARMapMap): CborValue =
+  runEnc(stepEncStorageNameResolveKeyResponseARMapMap, addr x)
+
+proc fromChecked*(T: type StorageNameResolveKeyResponseARMapMap, v: CborValue): StorageNameResolveKeyResponseARMapMap =
+  var r: StorageNameResolveKeyResponseARMapMap
+  runDec(stepDecStorageNameResolveKeyResponseARMapMap, v, addr r)
+  r
+
+proc stepEncStorageNameResolveKeyResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveKeyResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecStorageNameResolveKeyResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveKeyResponseARMapFailureMap](dst)
+  r[] = StorageNameResolveKeyResponseARMapFailureMap()
+  let f62 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f62, addr r.failure)
+
+proc toCbor*(x: StorageNameResolveKeyResponseARMapFailureMap): CborValue =
+  runEnc(stepEncStorageNameResolveKeyResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type StorageNameResolveKeyResponseARMapFailureMap, v: CborValue): StorageNameResolveKeyResponseARMapFailureMap =
+  var r: StorageNameResolveKeyResponseARMapFailureMap
+  runDec(stepDecStorageNameResolveKeyResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncStorageNameResolveKeyResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveKeyResponse](src)
+  case x.kind
+  of StorageNameResolveKeyResponseKind.Map:
+    w.later(stepEncStorageNameResolveKeyResponseARMapMap, addr x.arm_Map, addr dst[])
+  of StorageNameResolveKeyResponseKind.Map_failure:
+    w.later(stepEncStorageNameResolveKeyResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+
+proc stepDecStorageNameResolveKeyResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveKeyResponse](dst)
+  case generatedSchema().arm("storage.name_resolve_key_response#", v)
+  of 0:
+    r[] = StorageNameResolveKeyResponse(kind: StorageNameResolveKeyResponseKind.Map)
+    w.later(stepDecStorageNameResolveKeyResponseARMapMap, v, addr r.arm_Map)
+  of 1:
+    r[] = StorageNameResolveKeyResponse(kind: StorageNameResolveKeyResponseKind.Map_failure)
+    w.later(stepDecStorageNameResolveKeyResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: StorageNameResolveKeyResponse): CborValue =
+  runEnc(stepEncStorageNameResolveKeyResponse, addr x)
+
+proc fromChecked*(T: type StorageNameResolveKeyResponse, v: CborValue): StorageNameResolveKeyResponse =
+  var r: StorageNameResolveKeyResponse
+  runDec(stepDecStorageNameResolveKeyResponse, v, addr r)
+  r
+
+proc stepEncStorageNameResolveRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("name_key")
+  node.entries[k].value = encStorageNameKey(x.name_key)
+  inc k
+
+proc stepDecStorageNameResolveRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveRequest](dst)
+  r[] = StorageNameResolveRequest()
+  r.name_key = decStorageNameKey(v.lookup("name_key").get)
+
+proc toCbor*(x: StorageNameResolveRequest): CborValue =
+  runEnc(stepEncStorageNameResolveRequest, addr x)
+
+proc fromChecked*(T: type StorageNameResolveRequest, v: CborValue): StorageNameResolveRequest =
+  var r: StorageNameResolveRequest
+  runDec(stepDecStorageNameResolveRequest, v, addr r)
+  r
+
+proc stepEncStorageNameResolveResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveResponseARMapMap](src)
+  var n = 0
+  if x.cid.isSome:
+    inc n
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](n))
+  dst[] = node
+  var k = 0
+  if x.cid.isSome:
+    node.entries[k].key = cbor("cid")
+    node.entries[k].value = encStorageCid(x.cid.get)
+    inc k
+
+proc stepDecStorageNameResolveResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveResponseARMapMap](dst)
+  r[] = StorageNameResolveResponseARMapMap()
+  let f63 = v.lookup("cid")
+  if f63.isSome:
+    r.cid = Opt.some(decStorageCid(f63.get))
+
+proc toCbor*(x: StorageNameResolveResponseARMapMap): CborValue =
+  runEnc(stepEncStorageNameResolveResponseARMapMap, addr x)
+
+proc fromChecked*(T: type StorageNameResolveResponseARMapMap, v: CborValue): StorageNameResolveResponseARMapMap =
+  var r: StorageNameResolveResponseARMapMap
+  runDec(stepDecStorageNameResolveResponseARMapMap, v, addr r)
+  r
+
+proc stepEncStorageNameResolveResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecStorageNameResolveResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveResponseARMapFailureMap](dst)
+  r[] = StorageNameResolveResponseARMapFailureMap()
+  let f64 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f64, addr r.failure)
+
+proc toCbor*(x: StorageNameResolveResponseARMapFailureMap): CborValue =
+  runEnc(stepEncStorageNameResolveResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type StorageNameResolveResponseARMapFailureMap, v: CborValue): StorageNameResolveResponseARMapFailureMap =
+  var r: StorageNameResolveResponseARMapFailureMap
+  runDec(stepDecStorageNameResolveResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncStorageNameResolveResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameResolveResponse](src)
+  case x.kind
+  of StorageNameResolveResponseKind.Map:
+    w.later(stepEncStorageNameResolveResponseARMapMap, addr x.arm_Map, addr dst[])
+  of StorageNameResolveResponseKind.Map_failure:
+    w.later(stepEncStorageNameResolveResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+
+proc stepDecStorageNameResolveResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameResolveResponse](dst)
+  case generatedSchema().arm("storage.name_resolve_response#", v)
+  of 0:
+    r[] = StorageNameResolveResponse(kind: StorageNameResolveResponseKind.Map)
+    w.later(stepDecStorageNameResolveResponseARMapMap, v, addr r.arm_Map)
+  of 1:
+    r[] = StorageNameResolveResponse(kind: StorageNameResolveResponseKind.Map_failure)
+    w.later(stepDecStorageNameResolveResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: StorageNameResolveResponse): CborValue =
+  runEnc(stepEncStorageNameResolveResponse, addr x)
+
+proc fromChecked*(T: type StorageNameResolveResponse, v: CborValue): StorageNameResolveResponse =
+  var r: StorageNameResolveResponse
+  runDec(stepDecStorageNameResolveResponse, v, addr r)
+  r
+
+proc stepEncStorageNameStopPublishingRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameStopPublishingRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("label")
+  node.entries[k].value = encStorageNameLabel(x.label)
+  inc k
+
+proc stepDecStorageNameStopPublishingRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameStopPublishingRequest](dst)
+  r[] = StorageNameStopPublishingRequest()
+  r.label = decStorageNameLabel(v.lookup("label").get)
+
+proc toCbor*(x: StorageNameStopPublishingRequest): CborValue =
+  runEnc(stepEncStorageNameStopPublishingRequest, addr x)
+
+proc fromChecked*(T: type StorageNameStopPublishingRequest, v: CborValue): StorageNameStopPublishingRequest =
+  var r: StorageNameStopPublishingRequest
+  runDec(stepDecStorageNameStopPublishingRequest, v, addr r)
+  r
+
+proc stepEncStorageNameStopPublishingResponseARMapMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameStopPublishingResponseARMapMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
+  dst[] = node
+
+proc stepDecStorageNameStopPublishingResponseARMapMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameStopPublishingResponseARMapMap](dst)
+  r[] = StorageNameStopPublishingResponseARMapMap()
+
+proc toCbor*(x: StorageNameStopPublishingResponseARMapMap): CborValue =
+  runEnc(stepEncStorageNameStopPublishingResponseARMapMap, addr x)
+
+proc fromChecked*(T: type StorageNameStopPublishingResponseARMapMap, v: CborValue): StorageNameStopPublishingResponseARMapMap =
+  var r: StorageNameStopPublishingResponseARMapMap
+  runDec(stepDecStorageNameStopPublishingResponseARMapMap, v, addr r)
+  r
+
+proc stepEncStorageNameStopPublishingResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameStopPublishingResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncStorageFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecStorageNameStopPublishingResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameStopPublishingResponseARMapFailureMap](dst)
+  r[] = StorageNameStopPublishingResponseARMapFailureMap()
+  let f65 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f65, addr r.failure)
+
+proc toCbor*(x: StorageNameStopPublishingResponseARMapFailureMap): CborValue =
+  runEnc(stepEncStorageNameStopPublishingResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type StorageNameStopPublishingResponseARMapFailureMap, v: CborValue): StorageNameStopPublishingResponseARMapFailureMap =
+  var r: StorageNameStopPublishingResponseARMapFailureMap
+  runDec(stepDecStorageNameStopPublishingResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncStorageNameStopPublishingResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr StorageNameStopPublishingResponse](src)
+  case x.kind
+  of StorageNameStopPublishingResponseKind.Map:
+    w.later(stepEncStorageNameStopPublishingResponseARMapMap, addr x.arm_Map, addr dst[])
+  of StorageNameStopPublishingResponseKind.Map_failure:
+    w.later(stepEncStorageNameStopPublishingResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+
+proc stepDecStorageNameStopPublishingResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr StorageNameStopPublishingResponse](dst)
+  case generatedSchema().arm("storage.name_stop_publishing_response#", v)
+  of 0:
+    r[] = StorageNameStopPublishingResponse(kind: StorageNameStopPublishingResponseKind.Map)
+    w.later(stepDecStorageNameStopPublishingResponseARMapMap, v, addr r.arm_Map)
+  of 1:
+    r[] = StorageNameStopPublishingResponse(kind: StorageNameStopPublishingResponseKind.Map_failure)
+    w.later(stepDecStorageNameStopPublishingResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: StorageNameStopPublishingResponse): CborValue =
+  runEnc(stepEncStorageNameStopPublishingResponse, addr x)
+
+proc fromChecked*(T: type StorageNameStopPublishingResponse, v: CborValue): StorageNameStopPublishingResponse =
+  var r: StorageNameStopPublishingResponse
+  runDec(stepDecStorageNameStopPublishingResponse, v, addr r)
+  r
+
 proc stepEncStoragePeerIdRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
   let x {.used.} = cast[ptr StoragePeerIdRequest](src)
   let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
@@ -3832,8 +4534,8 @@ proc stepEncStoragePeerIdResponseARMapFailureMap*(w: var EncWork, src: pointer, 
 proc stepDecStoragePeerIdResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StoragePeerIdResponseARMapFailureMap](dst)
   r[] = StoragePeerIdResponseARMapFailureMap()
-  let f67 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f67, addr r.failure)
+  let f66 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f66, addr r.failure)
 
 proc toCbor*(x: StoragePeerIdResponseARMapFailureMap): CborValue =
   runEnc(stepEncStoragePeerIdResponseARMapFailureMap, addr x)
@@ -3957,8 +4659,8 @@ proc stepEncStorageRemoveResponseARMapFailureMap*(w: var EncWork, src: pointer, 
 proc stepDecStorageRemoveResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageRemoveResponseARMapFailureMap](dst)
   r[] = StorageRemoveResponseARMapFailureMap()
-  let f68 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f68, addr r.failure)
+  let f67 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f67, addr r.failure)
 
 proc toCbor*(x: StorageRemoveResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageRemoveResponseARMapFailureMap, addr x)
@@ -4006,8 +4708,8 @@ proc stepEncStorageRemoveResponseARMapRemovedMap*(w: var EncWork, src: pointer, 
 proc stepDecStorageRemoveResponseARMapRemovedMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageRemoveResponseARMapRemovedMap](dst)
   r[] = StorageRemoveResponseARMapRemovedMap()
-  let f69 = v.lookup("removed").get
-  w.later(stepDecStorageRemoveResponseARMapRemovedRemovedChoice, f69, addr r.removed)
+  let f68 = v.lookup("removed").get
+  w.later(stepDecStorageRemoveResponseARMapRemovedRemovedChoice, f68, addr r.removed)
 
 proc toCbor*(x: StorageRemoveResponseARMapRemovedMap): CborValue =
   runEnc(stepEncStorageRemoveResponseARMapRemovedMap, addr x)
@@ -4051,10 +4753,10 @@ proc stepEncStorageRoutingPeer*(w: var EncWork, src: pointer, dst: ptr CborValue
   dst[] = node
   var k = 0
   node.entries[k].key = cbor("addrs")
-  let a70 = newCborArray(x.addrs.len)
-  node.entries[k].value = a70
-  for i71 in 0 ..< x.addrs.len:
-    a70.items[i71] = encStorageMultiaddr(x.addrs[i71])
+  let a69 = newCborArray(x.addrs.len)
+  node.entries[k].value = a69
+  for i70 in 0 ..< x.addrs.len:
+    a69.items[i70] = encStorageMultiaddr(x.addrs[i70])
   inc k
   node.entries[k].key = cbor("last_seen_ms")
   node.entries[k].value = cbor(uint64(x.last_seen_ms))
@@ -4066,10 +4768,10 @@ proc stepEncStorageRoutingPeer*(w: var EncWork, src: pointer, dst: ptr CborValue
 proc stepDecStorageRoutingPeer*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageRoutingPeer](dst)
   r[] = StorageRoutingPeer()
-  let f72 = v.lookup("addrs").get
-  r.addrs.setLen(f72.items.len)
-  for i73 in 0 ..< f72.items.len:
-    r.addrs[i73] = decStorageMultiaddr(f72.items[i73])
+  let f71 = v.lookup("addrs").get
+  r.addrs.setLen(f71.items.len)
+  for i72 in 0 ..< f71.items.len:
+    r.addrs[i72] = decStorageMultiaddr(f71.items[i72])
   r.last_seen_ms = uint64(v.lookup("last_seen_ms").get.uint)
   r.peer_id = decStorageLibp2pPeerId(v.lookup("peer_id").get)
 
@@ -4142,8 +4844,8 @@ proc stepEncStorageSetAdvertiseResponseARMapFailureMap*(w: var EncWork, src: poi
 proc stepDecStorageSetAdvertiseResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageSetAdvertiseResponseARMapFailureMap](dst)
   r[] = StorageSetAdvertiseResponseARMapFailureMap()
-  let f74 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f74, addr r.failure)
+  let f73 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f73, addr r.failure)
 
 proc toCbor*(x: StorageSetAdvertiseResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageSetAdvertiseResponseARMapFailureMap, addr x)
@@ -4196,8 +4898,8 @@ proc stepEncStorageSetLogLevelRequestTopicsLIMap*(w: var EncWork, src: pointer, 
 proc stepDecStorageSetLogLevelRequestTopicsLIMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageSetLogLevelRequestTopicsLIMap](dst)
   r[] = StorageSetLogLevelRequestTopicsLIMap()
-  let f76 = v.lookup("level").get
-  w.later(stepDecStorageLogLevel, f76, addr r.level)
+  let f75 = v.lookup("level").get
+  w.later(stepDecStorageLogLevel, f75, addr r.level)
   r.topic = v.lookup("topic").get.text
 
 proc toCbor*(x: StorageSetLogLevelRequestTopicsLIMap): CborValue =
@@ -4221,23 +4923,23 @@ proc stepEncStorageSetLogLevelRequest*(w: var EncWork, src: pointer, dst: ptr Cb
   inc k
   if x.topics.isSome:
     node.entries[k].key = cbor("topics")
-    let a77 = newCborArray(x.topics.get.len)
-    node.entries[k].value = a77
-    for i78 in 0 ..< x.topics.get.len:
-      w.later(stepEncStorageSetLogLevelRequestTopicsLIMap, addr x.topics.get[i78], addr a77.items[i78])
+    let a76 = newCborArray(x.topics.get.len)
+    node.entries[k].value = a76
+    for i77 in 0 ..< x.topics.get.len:
+      w.later(stepEncStorageSetLogLevelRequestTopicsLIMap, addr x.topics.get[i77], addr a76.items[i77])
     inc k
 
 proc stepDecStorageSetLogLevelRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageSetLogLevelRequest](dst)
   r[] = StorageSetLogLevelRequest()
-  let f75 = v.lookup("level").get
-  w.later(stepDecStorageLogLevel, f75, addr r.level)
-  let f79 = v.lookup("topics")
-  if f79.isSome:
+  let f74 = v.lookup("level").get
+  w.later(stepDecStorageLogLevel, f74, addr r.level)
+  let f78 = v.lookup("topics")
+  if f78.isSome:
     r.topics = Opt.some(default(seq[StorageSetLogLevelRequestTopicsLIMap]))
-    r.topics.get.setLen(f79.get.items.len)
-    for i80 in 0 ..< f79.get.items.len:
-      w.later(stepDecStorageSetLogLevelRequestTopicsLIMap, f79.get.items[i80], addr r.topics.get[i80])
+    r.topics.get.setLen(f78.get.items.len)
+    for i79 in 0 ..< f78.get.items.len:
+      w.later(stepDecStorageSetLogLevelRequestTopicsLIMap, f78.get.items[i79], addr r.topics.get[i79])
 
 proc toCbor*(x: StorageSetLogLevelRequest): CborValue =
   runEnc(stepEncStorageSetLogLevelRequest, addr x)
@@ -4276,8 +4978,8 @@ proc stepEncStorageSetLogLevelResponseARMapFailureMap*(w: var EncWork, src: poin
 proc stepDecStorageSetLogLevelResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageSetLogLevelResponseARMapFailureMap](dst)
   r[] = StorageSetLogLevelResponseARMapFailureMap()
-  let f81 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f81, addr r.failure)
+  let f80 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f80, addr r.failure)
 
 proc toCbor*(x: StorageSetLogLevelResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageSetLogLevelResponseARMapFailureMap, addr x)
@@ -4344,8 +5046,8 @@ proc stepEncStorageSpaceResponseARMapFailureMap*(w: var EncWork, src: pointer, d
 proc stepDecStorageSpaceResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageSpaceResponseARMapFailureMap](dst)
   r[] = StorageSpaceResponseARMapFailureMap()
-  let f82 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f82, addr r.failure)
+  let f81 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f81, addr r.failure)
 
 proc toCbor*(x: StorageSpaceResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageSpaceResponseARMapFailureMap, addr x)
@@ -4446,8 +5148,8 @@ proc stepEncStorageSprResponseARMapFailureMap*(w: var EncWork, src: pointer, dst
 proc stepDecStorageSprResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageSprResponseARMapFailureMap](dst)
   r[] = StorageSprResponseARMapFailureMap()
-  let f83 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f83, addr r.failure)
+  let f82 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f82, addr r.failure)
 
 proc toCbor*(x: StorageSprResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageSprResponseARMapFailureMap, addr x)
@@ -4536,8 +5238,8 @@ proc stepEncStorageStartResponseARMapFailureMap*(w: var EncWork, src: pointer, d
 proc stepDecStorageStartResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageStartResponseARMapFailureMap](dst)
   r[] = StorageStartResponseARMapFailureMap()
-  let f84 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f84, addr r.failure)
+  let f83 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f83, addr r.failure)
 
 proc toCbor*(x: StorageStartResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageStartResponseARMapFailureMap, addr x)
@@ -4559,8 +5261,8 @@ proc stepEncStorageStartResponseARMapReadinessMap*(w: var EncWork, src: pointer,
 proc stepDecStorageStartResponseARMapReadinessMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageStartResponseARMapReadinessMap](dst)
   r[] = StorageStartResponseARMapReadinessMap()
-  let f85 = v.lookup("readiness").get
-  w.later(stepDecStorageReadiness, f85, addr r.readiness)
+  let f84 = v.lookup("readiness").get
+  w.later(stepDecStorageReadiness, f84, addr r.readiness)
 
 proc toCbor*(x: StorageStartResponseARMapReadinessMap): CborValue =
   runEnc(stepEncStorageStartResponseARMapReadinessMap, addr x)
@@ -4627,8 +5329,8 @@ proc stepEncStorageStatusResponseARMapFailureMap*(w: var EncWork, src: pointer, 
 proc stepDecStorageStatusResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageStatusResponseARMapFailureMap](dst)
   r[] = StorageStatusResponseARMapFailureMap()
-  let f86 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f86, addr r.failure)
+  let f85 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f85, addr r.failure)
 
 proc toCbor*(x: StorageStatusResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageStatusResponseARMapFailureMap, addr x)
@@ -4686,11 +5388,11 @@ proc stepEncStorageStatusResponseARMapNodePeersReadinessMap*(w: var EncWork, src
 proc stepDecStorageStatusResponseARMapNodePeersReadinessMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageStatusResponseARMapNodePeersReadinessMap](dst)
   r[] = StorageStatusResponseARMapNodePeersReadinessMap()
-  let f87 = v.lookup("node").get
-  w.later(stepDecStorageStatusResponseARMapNodePeersReadinessNodeChoice, f87, addr r.node)
+  let f86 = v.lookup("node").get
+  w.later(stepDecStorageStatusResponseARMapNodePeersReadinessNodeChoice, f86, addr r.node)
   r.peers = uint32(v.lookup("peers").get.uint)
-  let f88 = v.lookup("readiness").get
-  w.later(stepDecStorageReadiness, f88, addr r.readiness)
+  let f87 = v.lookup("readiness").get
+  w.later(stepDecStorageReadiness, f87, addr r.readiness)
 
 proc toCbor*(x: StorageStatusResponseARMapNodePeersReadinessMap): CborValue =
   runEnc(stepEncStorageStatusResponseARMapNodePeersReadinessMap, addr x)
@@ -4744,9 +5446,9 @@ proc stepEncStorageStopRequest*(w: var EncWork, src: pointer, dst: ptr CborValue
 proc stepDecStorageStopRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageStopRequest](dst)
   r[] = StorageStopRequest()
-  let f89 = v.lookup("drain_ms")
-  if f89.isSome:
-    r.drain_ms = Opt.some(uint32(f89.get.uint))
+  let f88 = v.lookup("drain_ms")
+  if f88.isSome:
+    r.drain_ms = Opt.some(uint32(f88.get.uint))
 
 proc toCbor*(x: StorageStopRequest): CborValue =
   runEnc(stepEncStorageStopRequest, addr x)
@@ -4798,8 +5500,8 @@ proc stepEncStorageStopResponseARMapFailureMap*(w: var EncWork, src: pointer, ds
 proc stepDecStorageStopResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageStopResponseARMapFailureMap](dst)
   r[] = StorageStopResponseARMapFailureMap()
-  let f90 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f90, addr r.failure)
+  let f89 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f89, addr r.failure)
 
 proc toCbor*(x: StorageStopResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageStopResponseARMapFailureMap, addr x)
@@ -4888,8 +5590,8 @@ proc stepEncStorageUploadCancelResponseARMapFailureMap*(w: var EncWork, src: poi
 proc stepDecStorageUploadCancelResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadCancelResponseARMapFailureMap](dst)
   r[] = StorageUploadCancelResponseARMapFailureMap()
-  let f91 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f91, addr r.failure)
+  let f90 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f90, addr r.failure)
 
 proc toCbor*(x: StorageUploadCancelResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadCancelResponseARMapFailureMap, addr x)
@@ -4987,8 +5689,8 @@ proc stepEncStorageUploadChunkResponseARMapFailureMap*(w: var EncWork, src: poin
 proc stepDecStorageUploadChunkResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadChunkResponseARMapFailureMap](dst)
   r[] = StorageUploadChunkResponseARMapFailureMap()
-  let f92 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f92, addr r.failure)
+  let f91 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f91, addr r.failure)
 
 proc toCbor*(x: StorageUploadChunkResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadChunkResponseARMapFailureMap, addr x)
@@ -5051,12 +5753,12 @@ proc stepEncStorageUploadFileRequest*(w: var EncWork, src: pointer, dst: ptr Cbo
 proc stepDecStorageUploadFileRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadFileRequest](dst)
   r[] = StorageUploadFileRequest()
-  let f93 = v.lookup("advertise")
+  let f92 = v.lookup("advertise")
+  if f92.isSome:
+    r.advertise = Opt.some(asBool(f92.get))
+  let f93 = v.lookup("chunk_size")
   if f93.isSome:
-    r.advertise = Opt.some(asBool(f93.get))
-  let f94 = v.lookup("chunk_size")
-  if f94.isSome:
-    r.chunk_size = Opt.some(uint32(f94.get.uint))
+    r.chunk_size = Opt.some(uint32(f93.get.uint))
   r.path = v.lookup("path").get.text
 
 proc toCbor*(x: StorageUploadFileRequest): CborValue =
@@ -5105,8 +5807,8 @@ proc stepEncStorageUploadFileResponseARMapFailureMap*(w: var EncWork, src: point
 proc stepDecStorageUploadFileResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadFileResponseARMapFailureMap](dst)
   r[] = StorageUploadFileResponseARMapFailureMap()
-  let f95 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f95, addr r.failure)
+  let f94 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f94, addr r.failure)
 
 proc toCbor*(x: StorageUploadFileResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadFileResponseARMapFailureMap, addr x)
@@ -5204,8 +5906,8 @@ proc stepEncStorageUploadFinalizeResponseARMapFailureMap*(w: var EncWork, src: p
 proc stepDecStorageUploadFinalizeResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadFinalizeResponseARMapFailureMap](dst)
   r[] = StorageUploadFinalizeResponseARMapFailureMap()
-  let f96 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f96, addr r.failure)
+  let f95 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f95, addr r.failure)
 
 proc toCbor*(x: StorageUploadFinalizeResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadFinalizeResponseARMapFailureMap, addr x)
@@ -5277,18 +5979,18 @@ proc stepEncStorageUploadInitRequest*(w: var EncWork, src: pointer, dst: ptr Cbo
 proc stepDecStorageUploadInitRequest*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadInitRequest](dst)
   r[] = StorageUploadInitRequest()
-  let f97 = v.lookup("advertise")
+  let f96 = v.lookup("advertise")
+  if f96.isSome:
+    r.advertise = Opt.some(asBool(f96.get))
+  let f97 = v.lookup("chunk_size")
   if f97.isSome:
-    r.advertise = Opt.some(asBool(f97.get))
-  let f98 = v.lookup("chunk_size")
+    r.chunk_size = Opt.some(uint32(f97.get.uint))
+  let f98 = v.lookup("filename")
   if f98.isSome:
-    r.chunk_size = Opt.some(uint32(f98.get.uint))
-  let f99 = v.lookup("filename")
+    r.filename = Opt.some(f98.get.text)
+  let f99 = v.lookup("mimetype")
   if f99.isSome:
-    r.filename = Opt.some(f99.get.text)
-  let f100 = v.lookup("mimetype")
-  if f100.isSome:
-    r.mimetype = Opt.some(f100.get.text)
+    r.mimetype = Opt.some(f99.get.text)
 
 proc toCbor*(x: StorageUploadInitRequest): CborValue =
   runEnc(stepEncStorageUploadInitRequest, addr x)
@@ -5310,8 +6012,8 @@ proc stepEncStorageUploadInitResponseARMapFailureMap*(w: var EncWork, src: point
 proc stepDecStorageUploadInitResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr StorageUploadInitResponseARMapFailureMap](dst)
   r[] = StorageUploadInitResponseARMapFailureMap()
-  let f101 = v.lookup("failure").get
-  w.later(stepDecStorageFailure, f101, addr r.failure)
+  let f100 = v.lookup("failure").get
+  w.later(stepDecStorageFailure, f100, addr r.failure)
 
 proc toCbor*(x: StorageUploadInitResponseARMapFailureMap): CborValue =
   runEnc(stepEncStorageUploadInitResponseARMapFailureMap, addr x)
@@ -5391,9 +6093,9 @@ proc stepDecStorageUploadProgressEvent*(w: var DecWork, v: CborValue, dst: point
   let r = cast[ptr StorageUploadProgressEvent](dst)
   r[] = StorageUploadProgressEvent()
   r.bytes = uint64(v.lookup("bytes").get.uint)
-  let f102 = v.lookup("total")
-  if f102.isSome:
-    r.total = Opt.some(uint64(f102.get.uint))
+  let f101 = v.lookup("total")
+  if f101.isSome:
+    r.total = Opt.some(uint64(f101.get.uint))
 
 proc toCbor*(x: StorageUploadProgressEvent): CborValue =
   runEnc(stepEncStorageUploadProgressEvent, addr x)
@@ -5460,11 +6162,11 @@ proc stepEncLcnNSStorageFetchFailure*(w: var EncWork, src: pointer, dst: ptr Cbo
 proc stepDecLcnNSStorageFetchFailure*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchFailure](dst)
   r[] = LcnNSStorageFetchFailure()
-  let f103 = v.lookup("code").get
-  w.later(stepDecLcnNSStorageFetchFailureCodeChoice, f103, addr r.code)
-  let f104 = v.lookup("detail")
-  if f104.isSome:
-    r.detail = Opt.some(f104.get.text)
+  let f102 = v.lookup("code").get
+  w.later(stepDecLcnNSStorageFetchFailureCodeChoice, f102, addr r.code)
+  let f103 = v.lookup("detail")
+  if f103.isSome:
+    r.detail = Opt.some(f103.get.text)
 
 proc toCbor*(x: LcnNSStorageFetchFailure): CborValue =
   runEnc(stepEncLcnNSStorageFetchFailure, addr x)
@@ -5486,8 +6188,8 @@ proc stepEncLcnNSStorageFetchFetchReadinessChangedEvent*(w: var EncWork, src: po
 proc stepDecLcnNSStorageFetchFetchReadinessChangedEvent*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchFetchReadinessChangedEvent](dst)
   r[] = LcnNSStorageFetchFetchReadinessChangedEvent()
-  let f105 = v.lookup("readiness").get
-  w.later(stepDecLcnNSStorageFetchReadiness, f105, addr r.readiness)
+  let f104 = v.lookup("readiness").get
+  w.later(stepDecLcnNSStorageFetchReadiness, f104, addr r.readiness)
 
 proc toCbor*(x: LcnNSStorageFetchFetchReadinessChangedEvent): CborValue =
   runEnc(stepEncLcnNSStorageFetchFetchReadinessChangedEvent, addr x)
@@ -5526,8 +6228,8 @@ proc stepEncLcnNSStorageFetchFetchReadinessResponse*(w: var EncWork, src: pointe
 proc stepDecLcnNSStorageFetchFetchReadinessResponse*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchFetchReadinessResponse](dst)
   r[] = LcnNSStorageFetchFetchReadinessResponse()
-  let f106 = v.lookup("readiness").get
-  w.later(stepDecLcnNSStorageFetchReadiness, f106, addr r.readiness)
+  let f105 = v.lookup("readiness").get
+  w.later(stepDecLcnNSStorageFetchReadiness, f105, addr r.readiness)
 
 proc toCbor*(x: LcnNSStorageFetchFetchReadinessResponse): CborValue =
   runEnc(stepEncLcnNSStorageFetchFetchReadinessResponse, addr x)
@@ -5607,8 +6309,8 @@ proc stepEncLcnNSStorageFetchReadObjectResponseARMapFailureMap*(w: var EncWork, 
 proc stepDecLcnNSStorageFetchReadObjectResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchReadObjectResponseARMapFailureMap](dst)
   r[] = LcnNSStorageFetchReadObjectResponseARMapFailureMap()
-  let f107 = v.lookup("failure").get
-  w.later(stepDecLcnNSStorageFetchFailure, f107, addr r.failure)
+  let f106 = v.lookup("failure").get
+  w.later(stepDecLcnNSStorageFetchFailure, f106, addr r.failure)
 
 proc toCbor*(x: LcnNSStorageFetchReadObjectResponseARMapFailureMap): CborValue =
   runEnc(stepEncLcnNSStorageFetchReadObjectResponseARMapFailureMap, addr x)
@@ -5710,8 +6412,8 @@ proc stepEncLcnNSStorageFetchStatObjectResponseARMapFailureMap*(w: var EncWork, 
 proc stepDecLcnNSStorageFetchStatObjectResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
   let r = cast[ptr LcnNSStorageFetchStatObjectResponseARMapFailureMap](dst)
   r[] = LcnNSStorageFetchStatObjectResponseARMapFailureMap()
-  let f108 = v.lookup("failure").get
-  w.later(stepDecLcnNSStorageFetchFailure, f108, addr r.failure)
+  let f107 = v.lookup("failure").get
+  w.later(stepDecLcnNSStorageFetchFailure, f107, addr r.failure)
 
 proc toCbor*(x: LcnNSStorageFetchStatObjectResponseARMapFailureMap): CborValue =
   runEnc(stepEncLcnNSStorageFetchStatObjectResponseARMapFailureMap, addr x)
@@ -5771,33 +6473,379 @@ proc fromChecked*(T: type LcnNSStorageFetchStatObjectResponse, v: CborValue): Lc
   runDec(stepDecLcnNSStorageFetchStatObjectResponse, v, addr r)
   r
 
-proc fromCbor*(T: type StorageCollectMetricsRequest, v: CborValue): Result[StorageCollectMetricsRequest, string] =
-  ## A value checked against `storage.collect_metrics_request`.
-  ?generatedSchema().check("storage.collect_metrics_request", v)
-  ok(fromChecked(T, v))
+proc stepEncLcnNSMetricsSourceCollectMetricsRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectMetricsRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
+  dst[] = node
 
-proc encode*(x: StorageCollectMetricsRequest): Result[seq[byte], string] =
-  ## Logos deterministic CBOR, checked against `storage.collect_metrics_request`.
-  generatedSchema().encodeChecked("storage.collect_metrics_request", toCbor(x))
+proc stepDecLcnNSMetricsSourceCollectMetricsRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectMetricsRequest](dst)
+  r[] = LcnNSMetricsSourceCollectMetricsRequest()
 
-proc decode*(T: type StorageCollectMetricsRequest, data: openArray[byte]): Result[StorageCollectMetricsRequest, string] =
-  ## One deterministic-CBOR `storage.collect_metrics_request` value.
-  let v = ?generatedSchema().decodeChecked("storage.collect_metrics_request", data)
-  ok(fromChecked(T, v))
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsRequest): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectMetricsRequest, addr x)
 
-proc fromCbor*(T: type StorageCollectMetricsResponse, v: CborValue): Result[StorageCollectMetricsResponse, string] =
-  ## A value checked against `storage.collect_metrics_response`.
-  ?generatedSchema().check("storage.collect_metrics_response", v)
-  ok(fromChecked(T, v))
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsRequest, v: CborValue): LcnNSMetricsSourceCollectMetricsRequest =
+  var r: LcnNSMetricsSourceCollectMetricsRequest
+  runDec(stepDecLcnNSMetricsSourceCollectMetricsRequest, v, addr r)
+  r
 
-proc encode*(x: StorageCollectMetricsResponse): Result[seq[byte], string] =
-  ## Logos deterministic CBOR, checked against `storage.collect_metrics_response`.
-  generatedSchema().encodeChecked("storage.collect_metrics_response", toCbor(x))
+proc stepEncLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncLcnNSMetricsSourceFailure, addr x.failure, addr node.entries[k].value)
+  inc k
 
-proc decode*(T: type StorageCollectMetricsResponse, data: openArray[byte]): Result[StorageCollectMetricsResponse, string] =
-  ## One deterministic-CBOR `storage.collect_metrics_response` value.
-  let v = ?generatedSchema().decodeChecked("storage.collect_metrics_response", data)
-  ok(fromChecked(T, v))
+proc stepDecLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap](dst)
+  r[] = LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap()
+  let f108 = v.lookup("failure").get
+  w.later(stepDecLcnNSMetricsSourceFailure, f108, addr r.failure)
+
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap, v: CborValue): LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap =
+  var r: LcnNSMetricsSourceCollectMetricsResponseARMapFailureMap
+  runDec(stepDecLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("metrics")
+  let a109 = newCborArray(x.metrics.len)
+  node.entries[k].value = a109
+  for i110 in 0 ..< x.metrics.len:
+    w.later(stepEncLcnNSMetricsSourceMetric, addr x.metrics[i110], addr a109.items[i110])
+  inc k
+
+proc stepDecLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap](dst)
+  r[] = LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap()
+  let f111 = v.lookup("metrics").get
+  r.metrics.setLen(f111.items.len)
+  for i112 in 0 ..< f111.items.len:
+    w.later(stepDecLcnNSMetricsSourceMetric, f111.items[i112], addr r.metrics[i112])
+
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap, v: CborValue): LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap =
+  var r: LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap
+  runDec(stepDecLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceCollectMetricsResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectMetricsResponse](src)
+  case x.kind
+  of LcnNSMetricsSourceCollectMetricsResponseKind.Map_failure:
+    w.later(stepEncLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+  of LcnNSMetricsSourceCollectMetricsResponseKind.Map_metrics:
+    w.later(stepEncLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap, addr x.arm_Map_metrics, addr dst[])
+
+proc stepDecLcnNSMetricsSourceCollectMetricsResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectMetricsResponse](dst)
+  case generatedSchema().arm("lcn.metrics_source.collect_metrics_response#", v)
+  of 0:
+    r[] = LcnNSMetricsSourceCollectMetricsResponse(kind: LcnNSMetricsSourceCollectMetricsResponseKind.Map_failure)
+    w.later(stepDecLcnNSMetricsSourceCollectMetricsResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  of 1:
+    r[] = LcnNSMetricsSourceCollectMetricsResponse(kind: LcnNSMetricsSourceCollectMetricsResponseKind.Map_metrics)
+    w.later(stepDecLcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap, v, addr r.arm_Map_metrics)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: LcnNSMetricsSourceCollectMetricsResponse): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectMetricsResponse, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectMetricsResponse, v: CborValue): LcnNSMetricsSourceCollectMetricsResponse =
+  var r: LcnNSMetricsSourceCollectMetricsResponse
+  runDec(stepDecLcnNSMetricsSourceCollectMetricsResponse, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextRequest*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextRequest](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](0))
+  dst[] = node
+
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextRequest*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextRequest](dst)
+  r[] = LcnNSMetricsSourceCollectOpenMetricsTextRequest()
+
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextRequest): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectOpenMetricsTextRequest, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextRequest, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextRequest =
+  var r: LcnNSMetricsSourceCollectOpenMetricsTextRequest
+  runDec(stepDecLcnNSMetricsSourceCollectOpenMetricsTextRequest, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("failure")
+  w.later(stepEncLcnNSMetricsSourceFailure, addr x.failure, addr node.entries[k].value)
+  inc k
+
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap](dst)
+  r[] = LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap()
+  let f113 = v.lookup("failure").get
+  w.later(stepDecLcnNSMetricsSourceFailure, f113, addr r.failure)
+
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap =
+  var r: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap
+  runDec(stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](1))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("text")
+  node.entries[k].value = cbor(x.text)
+  inc k
+
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap](dst)
+  r[] = LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap()
+  r.text = v.lookup("text").get.text
+
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap =
+  var r: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap
+  runDec(stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponse*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextResponse](src)
+  case x.kind
+  of LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_failure:
+    w.later(stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap, addr x.arm_Map_failure, addr dst[])
+  of LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_text:
+    w.later(stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap, addr x.arm_Map_text, addr dst[])
+
+proc stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponse*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceCollectOpenMetricsTextResponse](dst)
+  case generatedSchema().arm("lcn.metrics_source.collect_open_metrics_text_response#", v)
+  of 0:
+    r[] = LcnNSMetricsSourceCollectOpenMetricsTextResponse(kind: LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_text)
+    w.later(stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapTextMap, v, addr r.arm_Map_text)
+  of 1:
+    r[] = LcnNSMetricsSourceCollectOpenMetricsTextResponse(kind: LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_failure)
+    w.later(stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap, v, addr r.arm_Map_failure)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponse): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceCollectOpenMetricsTextResponse, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponse, v: CborValue): LcnNSMetricsSourceCollectOpenMetricsTextResponse =
+  var r: LcnNSMetricsSourceCollectOpenMetricsTextResponse
+  runDec(stepDecLcnNSMetricsSourceCollectOpenMetricsTextResponse, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceFailureCodeChoice*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceFailureCodeChoice](src)
+  case x.kind
+  of LcnNSMetricsSourceFailureCodeChoiceKind.Failed:
+    dst[] = cbor("failed")
+  of LcnNSMetricsSourceFailureCodeChoiceKind.Metrics_off:
+    dst[] = cbor("metrics-off")
+  of LcnNSMetricsSourceFailureCodeChoiceKind.Too_large:
+    dst[] = cbor("too-large")
+  of LcnNSMetricsSourceFailureCodeChoiceKind.Unavailable:
+    dst[] = cbor("unavailable")
+
+proc stepDecLcnNSMetricsSourceFailureCodeChoice*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceFailureCodeChoice](dst)
+  case generatedSchema().arm("lcn.metrics_source.failure#code", v)
+  of 0:
+    r[] = LcnNSMetricsSourceFailureCodeChoice(kind: LcnNSMetricsSourceFailureCodeChoiceKind.Failed)
+  of 1:
+    r[] = LcnNSMetricsSourceFailureCodeChoice(kind: LcnNSMetricsSourceFailureCodeChoiceKind.Too_large)
+  of 2:
+    r[] = LcnNSMetricsSourceFailureCodeChoice(kind: LcnNSMetricsSourceFailureCodeChoiceKind.Metrics_off)
+  of 3:
+    r[] = LcnNSMetricsSourceFailureCodeChoice(kind: LcnNSMetricsSourceFailureCodeChoiceKind.Unavailable)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: LcnNSMetricsSourceFailureCodeChoice): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceFailureCodeChoice, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceFailureCodeChoice, v: CborValue): LcnNSMetricsSourceFailureCodeChoice =
+  var r: LcnNSMetricsSourceFailureCodeChoice
+  runDec(stepDecLcnNSMetricsSourceFailureCodeChoice, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceFailure*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceFailure](src)
+  var n = 1
+  if x.detail.isSome:
+    inc n
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](n))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("code")
+  w.later(stepEncLcnNSMetricsSourceFailureCodeChoice, addr x.code, addr node.entries[k].value)
+  inc k
+  if x.detail.isSome:
+    node.entries[k].key = cbor("detail")
+    node.entries[k].value = cbor(x.detail.get)
+    inc k
+
+proc stepDecLcnNSMetricsSourceFailure*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceFailure](dst)
+  r[] = LcnNSMetricsSourceFailure()
+  let f114 = v.lookup("code").get
+  w.later(stepDecLcnNSMetricsSourceFailureCodeChoice, f114, addr r.code)
+  let f115 = v.lookup("detail")
+  if f115.isSome:
+    r.detail = Opt.some(f115.get.text)
+
+proc toCbor*(x: LcnNSMetricsSourceFailure): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceFailure, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceFailure, v: CborValue): LcnNSMetricsSourceFailure =
+  var r: LcnNSMetricsSourceFailure
+  runDec(stepDecLcnNSMetricsSourceFailure, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceLabel*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceLabel](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](2))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("name")
+  node.entries[k].value = cbor(x.name)
+  inc k
+  node.entries[k].key = cbor("value")
+  node.entries[k].value = cbor(x.value)
+  inc k
+
+proc stepDecLcnNSMetricsSourceLabel*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceLabel](dst)
+  r[] = LcnNSMetricsSourceLabel()
+  r.name = v.lookup("name").get.text
+  r.value = v.lookup("value").get.text
+
+proc toCbor*(x: LcnNSMetricsSourceLabel): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceLabel, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceLabel, v: CborValue): LcnNSMetricsSourceLabel =
+  var r: LcnNSMetricsSourceLabel
+  runDec(stepDecLcnNSMetricsSourceLabel, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceMetric*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceMetric](src)
+  let node = CborValue(kind: ckMap, entries: newSeq[CborEntry](5))
+  dst[] = node
+  var k = 0
+  node.entries[k].key = cbor("help")
+  node.entries[k].value = cbor(x.help)
+  inc k
+  node.entries[k].key = cbor("kind")
+  w.later(stepEncLcnNSMetricsSourceMetricKind, addr x.kind, addr node.entries[k].value)
+  inc k
+  node.entries[k].key = cbor("labels")
+  let a117 = newCborArray(x.labels.len)
+  node.entries[k].value = a117
+  for i118 in 0 ..< x.labels.len:
+    w.later(stepEncLcnNSMetricsSourceLabel, addr x.labels[i118], addr a117.items[i118])
+  inc k
+  node.entries[k].key = cbor("name")
+  node.entries[k].value = cbor(x.name)
+  inc k
+  node.entries[k].key = cbor("value")
+  node.entries[k].value = cbor(x.value)
+  inc k
+
+proc stepDecLcnNSMetricsSourceMetric*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceMetric](dst)
+  r[] = LcnNSMetricsSourceMetric()
+  r.help = v.lookup("help").get.text
+  let f116 = v.lookup("kind").get
+  w.later(stepDecLcnNSMetricsSourceMetricKind, f116, addr r.kind)
+  let f119 = v.lookup("labels").get
+  r.labels.setLen(f119.items.len)
+  for i120 in 0 ..< f119.items.len:
+    w.later(stepDecLcnNSMetricsSourceLabel, f119.items[i120], addr r.labels[i120])
+  r.name = v.lookup("name").get.text
+  r.value = v.lookup("value").get.text
+
+proc toCbor*(x: LcnNSMetricsSourceMetric): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceMetric, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceMetric, v: CborValue): LcnNSMetricsSourceMetric =
+  var r: LcnNSMetricsSourceMetric
+  runDec(stepDecLcnNSMetricsSourceMetric, v, addr r)
+  r
+
+proc stepEncLcnNSMetricsSourceMetricKind*(w: var EncWork, src: pointer, dst: ptr CborValue) =
+  let x {.used.} = cast[ptr LcnNSMetricsSourceMetricKind](src)
+  case x.kind
+  of LcnNSMetricsSourceMetricKindKind.Counter:
+    dst[] = cbor("counter")
+  of LcnNSMetricsSourceMetricKindKind.Gauge:
+    dst[] = cbor("gauge")
+  of LcnNSMetricsSourceMetricKindKind.Gaugehistogram:
+    dst[] = cbor("gaugehistogram")
+  of LcnNSMetricsSourceMetricKindKind.Histogram:
+    dst[] = cbor("histogram")
+  of LcnNSMetricsSourceMetricKindKind.Info:
+    dst[] = cbor("info")
+  of LcnNSMetricsSourceMetricKindKind.Stateset:
+    dst[] = cbor("stateset")
+  of LcnNSMetricsSourceMetricKindKind.Summary:
+    dst[] = cbor("summary")
+  of LcnNSMetricsSourceMetricKindKind.Unknown:
+    dst[] = cbor("unknown")
+
+proc stepDecLcnNSMetricsSourceMetricKind*(w: var DecWork, v: CborValue, dst: pointer) =
+  let r = cast[ptr LcnNSMetricsSourceMetricKind](dst)
+  case generatedSchema().arm("lcn.metrics_source.metric_kind#", v)
+  of 0:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Info)
+  of 1:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Gauge)
+  of 2:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Counter)
+  of 3:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Summary)
+  of 4:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Unknown)
+  of 5:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Stateset)
+  of 6:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Histogram)
+  of 7:
+    r[] = LcnNSMetricsSourceMetricKind(kind: LcnNSMetricsSourceMetricKindKind.Gaugehistogram)
+  else:
+    raiseAssert "a checked value selects a known arm"
+
+proc toCbor*(x: LcnNSMetricsSourceMetricKind): CborValue =
+  runEnc(stepEncLcnNSMetricsSourceMetricKind, addr x)
+
+proc fromChecked*(T: type LcnNSMetricsSourceMetricKind, v: CborValue): LcnNSMetricsSourceMetricKind =
+  var r: LcnNSMetricsSourceMetricKind
+  runDec(stepDecLcnNSMetricsSourceMetricKind, v, addr r)
+  r
 
 proc fromCbor*(T: type StorageConnectRequest, v: CborValue): Result[StorageConnectRequest, string] =
   ## A value checked against `storage.connect_request`.
@@ -6289,34 +7337,6 @@ proc decode*(T: type StorageManifestsResponse, data: openArray[byte]): Result[St
   let v = ?generatedSchema().decodeChecked("storage.manifests_response", data)
   ok(fromChecked(T, v))
 
-proc fromCbor*(T: type StorageMetric, v: CborValue): Result[StorageMetric, string] =
-  ## A value checked against `storage.metric`.
-  ?generatedSchema().check("storage.metric", v)
-  ok(fromChecked(T, v))
-
-proc encode*(x: StorageMetric): Result[seq[byte], string] =
-  ## Logos deterministic CBOR, checked against `storage.metric`.
-  generatedSchema().encodeChecked("storage.metric", toCbor(x))
-
-proc decode*(T: type StorageMetric, data: openArray[byte]): Result[StorageMetric, string] =
-  ## One deterministic-CBOR `storage.metric` value.
-  let v = ?generatedSchema().decodeChecked("storage.metric", data)
-  ok(fromChecked(T, v))
-
-proc fromCbor*(T: type StorageMetricLabel, v: CborValue): Result[StorageMetricLabel, string] =
-  ## A value checked against `storage.metric_label`.
-  ?generatedSchema().check("storage.metric_label", v)
-  ok(fromChecked(T, v))
-
-proc encode*(x: StorageMetricLabel): Result[seq[byte], string] =
-  ## Logos deterministic CBOR, checked against `storage.metric_label`.
-  generatedSchema().encodeChecked("storage.metric_label", toCbor(x))
-
-proc decode*(T: type StorageMetricLabel, data: openArray[byte]): Result[StorageMetricLabel, string] =
-  ## One deterministic-CBOR `storage.metric_label` value.
-  let v = ?generatedSchema().decodeChecked("storage.metric_label", data)
-  ok(fromChecked(T, v))
-
 proc fromCbor*(T: type StorageModuleVersionRequest, v: CborValue): Result[StorageModuleVersionRequest, string] =
   ## A value checked against `storage.module_version_request`.
   ?generatedSchema().check("storage.module_version_request", v)
@@ -6343,6 +7363,174 @@ proc encode*(x: StorageModuleVersionResponse): Result[seq[byte], string] =
 proc decode*(T: type StorageModuleVersionResponse, data: openArray[byte]): Result[StorageModuleVersionResponse, string] =
   ## One deterministic-CBOR `storage.module_version_response` value.
   let v = ?generatedSchema().decodeChecked("storage.module_version_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameIsKeyRequest, v: CborValue): Result[StorageNameIsKeyRequest, string] =
+  ## A value checked against `storage.name_is_key_request`.
+  ?generatedSchema().check("storage.name_is_key_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameIsKeyRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_is_key_request`.
+  generatedSchema().encodeChecked("storage.name_is_key_request", toCbor(x))
+
+proc decode*(T: type StorageNameIsKeyRequest, data: openArray[byte]): Result[StorageNameIsKeyRequest, string] =
+  ## One deterministic-CBOR `storage.name_is_key_request` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_is_key_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameIsKeyResponse, v: CborValue): Result[StorageNameIsKeyResponse, string] =
+  ## A value checked against `storage.name_is_key_response`.
+  ?generatedSchema().check("storage.name_is_key_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameIsKeyResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_is_key_response`.
+  generatedSchema().encodeChecked("storage.name_is_key_response", toCbor(x))
+
+proc decode*(T: type StorageNameIsKeyResponse, data: openArray[byte]): Result[StorageNameIsKeyResponse, string] =
+  ## One deterministic-CBOR `storage.name_is_key_response` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_is_key_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNamePublishRequest, v: CborValue): Result[StorageNamePublishRequest, string] =
+  ## A value checked against `storage.name_publish_request`.
+  ?generatedSchema().check("storage.name_publish_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNamePublishRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_publish_request`.
+  generatedSchema().encodeChecked("storage.name_publish_request", toCbor(x))
+
+proc decode*(T: type StorageNamePublishRequest, data: openArray[byte]): Result[StorageNamePublishRequest, string] =
+  ## One deterministic-CBOR `storage.name_publish_request` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_publish_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNamePublishResponse, v: CborValue): Result[StorageNamePublishResponse, string] =
+  ## A value checked against `storage.name_publish_response`.
+  ?generatedSchema().check("storage.name_publish_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNamePublishResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_publish_response`.
+  generatedSchema().encodeChecked("storage.name_publish_response", toCbor(x))
+
+proc decode*(T: type StorageNamePublishResponse, data: openArray[byte]): Result[StorageNamePublishResponse, string] =
+  ## One deterministic-CBOR `storage.name_publish_response` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_publish_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameRefreshRequest, v: CborValue): Result[StorageNameRefreshRequest, string] =
+  ## A value checked against `storage.name_refresh_request`.
+  ?generatedSchema().check("storage.name_refresh_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameRefreshRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_refresh_request`.
+  generatedSchema().encodeChecked("storage.name_refresh_request", toCbor(x))
+
+proc decode*(T: type StorageNameRefreshRequest, data: openArray[byte]): Result[StorageNameRefreshRequest, string] =
+  ## One deterministic-CBOR `storage.name_refresh_request` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_refresh_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameRefreshResponse, v: CborValue): Result[StorageNameRefreshResponse, string] =
+  ## A value checked against `storage.name_refresh_response`.
+  ?generatedSchema().check("storage.name_refresh_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameRefreshResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_refresh_response`.
+  generatedSchema().encodeChecked("storage.name_refresh_response", toCbor(x))
+
+proc decode*(T: type StorageNameRefreshResponse, data: openArray[byte]): Result[StorageNameRefreshResponse, string] =
+  ## One deterministic-CBOR `storage.name_refresh_response` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_refresh_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameResolveKeyRequest, v: CborValue): Result[StorageNameResolveKeyRequest, string] =
+  ## A value checked against `storage.name_resolve_key_request`.
+  ?generatedSchema().check("storage.name_resolve_key_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameResolveKeyRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_resolve_key_request`.
+  generatedSchema().encodeChecked("storage.name_resolve_key_request", toCbor(x))
+
+proc decode*(T: type StorageNameResolveKeyRequest, data: openArray[byte]): Result[StorageNameResolveKeyRequest, string] =
+  ## One deterministic-CBOR `storage.name_resolve_key_request` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_resolve_key_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameResolveKeyResponse, v: CborValue): Result[StorageNameResolveKeyResponse, string] =
+  ## A value checked against `storage.name_resolve_key_response`.
+  ?generatedSchema().check("storage.name_resolve_key_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameResolveKeyResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_resolve_key_response`.
+  generatedSchema().encodeChecked("storage.name_resolve_key_response", toCbor(x))
+
+proc decode*(T: type StorageNameResolveKeyResponse, data: openArray[byte]): Result[StorageNameResolveKeyResponse, string] =
+  ## One deterministic-CBOR `storage.name_resolve_key_response` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_resolve_key_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameResolveRequest, v: CborValue): Result[StorageNameResolveRequest, string] =
+  ## A value checked against `storage.name_resolve_request`.
+  ?generatedSchema().check("storage.name_resolve_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameResolveRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_resolve_request`.
+  generatedSchema().encodeChecked("storage.name_resolve_request", toCbor(x))
+
+proc decode*(T: type StorageNameResolveRequest, data: openArray[byte]): Result[StorageNameResolveRequest, string] =
+  ## One deterministic-CBOR `storage.name_resolve_request` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_resolve_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameResolveResponse, v: CborValue): Result[StorageNameResolveResponse, string] =
+  ## A value checked against `storage.name_resolve_response`.
+  ?generatedSchema().check("storage.name_resolve_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameResolveResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_resolve_response`.
+  generatedSchema().encodeChecked("storage.name_resolve_response", toCbor(x))
+
+proc decode*(T: type StorageNameResolveResponse, data: openArray[byte]): Result[StorageNameResolveResponse, string] =
+  ## One deterministic-CBOR `storage.name_resolve_response` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_resolve_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameStopPublishingRequest, v: CborValue): Result[StorageNameStopPublishingRequest, string] =
+  ## A value checked against `storage.name_stop_publishing_request`.
+  ?generatedSchema().check("storage.name_stop_publishing_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameStopPublishingRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_stop_publishing_request`.
+  generatedSchema().encodeChecked("storage.name_stop_publishing_request", toCbor(x))
+
+proc decode*(T: type StorageNameStopPublishingRequest, data: openArray[byte]): Result[StorageNameStopPublishingRequest, string] =
+  ## One deterministic-CBOR `storage.name_stop_publishing_request` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_stop_publishing_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type StorageNameStopPublishingResponse, v: CborValue): Result[StorageNameStopPublishingResponse, string] =
+  ## A value checked against `storage.name_stop_publishing_response`.
+  ?generatedSchema().check("storage.name_stop_publishing_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: StorageNameStopPublishingResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `storage.name_stop_publishing_response`.
+  generatedSchema().encodeChecked("storage.name_stop_publishing_response", toCbor(x))
+
+proc decode*(T: type StorageNameStopPublishingResponse, data: openArray[byte]): Result[StorageNameStopPublishingResponse, string] =
+  ## One deterministic-CBOR `storage.name_stop_publishing_response` value.
+  let v = ?generatedSchema().decodeChecked("storage.name_stop_publishing_response", data)
   ok(fromChecked(T, v))
 
 proc fromCbor*(T: type StoragePeerIdRequest, v: CborValue): Result[StoragePeerIdRequest, string] =
@@ -6903,4 +8091,116 @@ proc encode*(x: LcnNSStorageFetchStatObjectResponse): Result[seq[byte], string] 
 proc decode*(T: type LcnNSStorageFetchStatObjectResponse, data: openArray[byte]): Result[LcnNSStorageFetchStatObjectResponse, string] =
   ## One deterministic-CBOR `lcn.storage_fetch.stat_object_response` value.
   let v = ?generatedSchema().decodeChecked("lcn.storage_fetch.stat_object_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceCollectMetricsRequest, v: CborValue): Result[LcnNSMetricsSourceCollectMetricsRequest, string] =
+  ## A value checked against `lcn.metrics_source.collect_metrics_request`.
+  ?generatedSchema().check("lcn.metrics_source.collect_metrics_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceCollectMetricsRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.collect_metrics_request`.
+  generatedSchema().encodeChecked("lcn.metrics_source.collect_metrics_request", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceCollectMetricsRequest, data: openArray[byte]): Result[LcnNSMetricsSourceCollectMetricsRequest, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.collect_metrics_request` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.collect_metrics_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceCollectMetricsResponse, v: CborValue): Result[LcnNSMetricsSourceCollectMetricsResponse, string] =
+  ## A value checked against `lcn.metrics_source.collect_metrics_response`.
+  ?generatedSchema().check("lcn.metrics_source.collect_metrics_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceCollectMetricsResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.collect_metrics_response`.
+  generatedSchema().encodeChecked("lcn.metrics_source.collect_metrics_response", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceCollectMetricsResponse, data: openArray[byte]): Result[LcnNSMetricsSourceCollectMetricsResponse, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.collect_metrics_response` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.collect_metrics_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceCollectOpenMetricsTextRequest, v: CborValue): Result[LcnNSMetricsSourceCollectOpenMetricsTextRequest, string] =
+  ## A value checked against `lcn.metrics_source.collect_open_metrics_text_request`.
+  ?generatedSchema().check("lcn.metrics_source.collect_open_metrics_text_request", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceCollectOpenMetricsTextRequest): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.collect_open_metrics_text_request`.
+  generatedSchema().encodeChecked("lcn.metrics_source.collect_open_metrics_text_request", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceCollectOpenMetricsTextRequest, data: openArray[byte]): Result[LcnNSMetricsSourceCollectOpenMetricsTextRequest, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.collect_open_metrics_text_request` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.collect_open_metrics_text_request", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponse, v: CborValue): Result[LcnNSMetricsSourceCollectOpenMetricsTextResponse, string] =
+  ## A value checked against `lcn.metrics_source.collect_open_metrics_text_response`.
+  ?generatedSchema().check("lcn.metrics_source.collect_open_metrics_text_response", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceCollectOpenMetricsTextResponse): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.collect_open_metrics_text_response`.
+  generatedSchema().encodeChecked("lcn.metrics_source.collect_open_metrics_text_response", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceCollectOpenMetricsTextResponse, data: openArray[byte]): Result[LcnNSMetricsSourceCollectOpenMetricsTextResponse, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.collect_open_metrics_text_response` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.collect_open_metrics_text_response", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceFailure, v: CborValue): Result[LcnNSMetricsSourceFailure, string] =
+  ## A value checked against `lcn.metrics_source.failure`.
+  ?generatedSchema().check("lcn.metrics_source.failure", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceFailure): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.failure`.
+  generatedSchema().encodeChecked("lcn.metrics_source.failure", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceFailure, data: openArray[byte]): Result[LcnNSMetricsSourceFailure, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.failure` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.failure", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceLabel, v: CborValue): Result[LcnNSMetricsSourceLabel, string] =
+  ## A value checked against `lcn.metrics_source.label`.
+  ?generatedSchema().check("lcn.metrics_source.label", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceLabel): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.label`.
+  generatedSchema().encodeChecked("lcn.metrics_source.label", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceLabel, data: openArray[byte]): Result[LcnNSMetricsSourceLabel, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.label` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.label", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceMetric, v: CborValue): Result[LcnNSMetricsSourceMetric, string] =
+  ## A value checked against `lcn.metrics_source.metric`.
+  ?generatedSchema().check("lcn.metrics_source.metric", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceMetric): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.metric`.
+  generatedSchema().encodeChecked("lcn.metrics_source.metric", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceMetric, data: openArray[byte]): Result[LcnNSMetricsSourceMetric, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.metric` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.metric", data)
+  ok(fromChecked(T, v))
+
+proc fromCbor*(T: type LcnNSMetricsSourceMetricKind, v: CborValue): Result[LcnNSMetricsSourceMetricKind, string] =
+  ## A value checked against `lcn.metrics_source.metric_kind`.
+  ?generatedSchema().check("lcn.metrics_source.metric_kind", v)
+  ok(fromChecked(T, v))
+
+proc encode*(x: LcnNSMetricsSourceMetricKind): Result[seq[byte], string] =
+  ## Logos deterministic CBOR, checked against `lcn.metrics_source.metric_kind`.
+  generatedSchema().encodeChecked("lcn.metrics_source.metric_kind", toCbor(x))
+
+proc decode*(T: type LcnNSMetricsSourceMetricKind, data: openArray[byte]): Result[LcnNSMetricsSourceMetricKind, string] =
+  ## One deterministic-CBOR `lcn.metrics_source.metric_kind` value.
+  let v = ?generatedSchema().decodeChecked("lcn.metrics_source.metric_kind", data)
   ok(fromChecked(T, v))

@@ -2,6 +2,7 @@
 _module = "storage_module"
 _implements = [
   h'09f784c92559ee90dcbf3a47248fdaaf64abbfc29b766dc511edbd9587e72429',
+  h'3ada1c27f23d15cce47a06364185cf528b5131f94025a5ba4e66434b4b381cd3',
 ]
 
 ; storage_module: the Logos Storage node (logos-storage-nim) as a confined kit module
@@ -144,25 +145,8 @@ storage.debug_response =
   } /
   { failure: storage.failure }
 
-storage.metric_label = {
-  name: tstr .size (1..128),
-  value: tstr .size (0..256),
-}
-
-; `value` is the decimal text of the metric's float (no floats, INTERFACE §1.7).
-storage.metric = {
-  name: tstr .size (1..128),
-  kind: "counter" / "gauge" / "histogram" / "summary",
-  help: tstr .size (0..512),
-  value: tstr .size (1..64),
-  labels: [* storage.metric_label],
-}
-
-storage.collect_metrics_request = {}
-
-storage.collect_metrics_response =
-  { metrics: [* storage.metric] } /
-  { failure: storage.failure }
+; Metrics are exposed via the implemented `lcn.metrics_source` interface
+; (`collect_metrics` and `collect_open_metrics_text`).
 
 ; Changes the level until the next start of the instance (no live reconfiguration).
 ; Codes: `invalid-argument` (an unknown topic).
@@ -403,3 +387,67 @@ storage.set_advertise_request = {
 }
 
 storage.set_advertise_response = {} / { failure: storage.failure }
+
+; -- Storage Name Service (SNS, v0.6.0) --
+
+storage.name_key = tstr .size (1..128)
+storage.name_label = tstr .size (1..256)
+
+; Publishes a name record for `label` pointing to `cid` and returns its name key.
+; Absent or 0 `seqnum` uses the current timestamp. Delayed.
+; Codes: `invalid-cid`, `invalid-argument`, `unavailable`, `failed`.
+storage.name_publish_request = {
+  label: storage.name_label,
+  cid: storage.cid,
+  ? seqnum: uint64,
+}
+
+storage.name_publish_response =
+  { name_key: storage.name_key } /
+  { failure: storage.failure }
+
+; Deletes the locally stored name record for `label` so it is no longer republished.
+; Delayed. Codes: `invalid-argument`, `failed`.
+storage.name_stop_publishing_request = {
+  label: storage.name_label,
+}
+
+storage.name_stop_publishing_response = {} / { failure: storage.failure }
+
+; Re-advertises the DHT name record for `name_key`. Delayed.
+; Codes: `invalid-argument`, `not-found`, `unavailable`, `failed`.
+storage.name_refresh_request = {
+  name_key: storage.name_key,
+}
+
+storage.name_refresh_response = {} / { failure: storage.failure }
+
+; Resolves `name_key` in the DHT. Omits `cid` when the DHT holds no record. Delayed.
+; Codes: `invalid-argument`, `unavailable`, `failed`.
+storage.name_resolve_request = {
+  name_key: storage.name_key,
+}
+
+storage.name_resolve_response =
+  { ? cid: storage.cid } /
+  { failure: storage.failure }
+
+; Reports whether `name_key` parses as a valid SNS name key.
+storage.name_is_key_request = {
+  name_key: tstr .size (0..256),
+}
+
+storage.name_is_key_response =
+  { is_key: bool } /
+  { failure: storage.failure }
+
+; Resolves the name published by `peer_id` for `label`. Omits `cid` when the DHT holds
+; no record. Delayed. Codes: `invalid-argument`, `unavailable`, `failed`.
+storage.name_resolve_key_request = {
+  peer_id: storage.libp2p_peer_id,
+  label: storage.name_label,
+}
+
+storage.name_resolve_key_response =
+  { ? cid: storage.cid } /
+  { failure: storage.failure }

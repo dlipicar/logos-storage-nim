@@ -28,8 +28,11 @@ from pkg/chronicles/topics_registry import getTopicState, setTopicState, TopicSt
 from pkg/chronicles/topics_registry import nil
 
 import pkg/storage/discovery
+import pkg/storage/naming/dht
+import pkg/storage/naming/publisher
 import pkg/storage/node
 import pkg/storage/stores/repostore
+import pkg/storage/utils/nameutils
 
 import ../generated/storage_module_kit
 import ./module/config
@@ -528,22 +531,22 @@ func metricHelp(c: Collector): string =
   else:
     ""
 
-func metricKind(c: Collector): Opt[StorageMetricKindChoiceKind] =
+func metricKind(c: Collector): Opt[LcnNSMetricsSourceMetricKindKind] =
   ## As libstorage's `jsonType`; a collector of another type is left out [IMPL].
   let parts = c.typ.splitWhitespace()
   if parts.len != 4 or parts[0] != "#" or parts[1] != "TYPE" or parts[2] != c.name:
-    return Opt.none(StorageMetricKindChoiceKind)
+    return Opt.none(LcnNSMetricsSourceMetricKindKind)
   case parts[3]
   of "counter":
-    Opt.some(StorageMetricKindChoiceKind.Counter)
+    Opt.some(LcnNSMetricsSourceMetricKindKind.Counter)
   of "gauge":
-    Opt.some(StorageMetricKindChoiceKind.Gauge)
+    Opt.some(LcnNSMetricsSourceMetricKindKind.Gauge)
   of "histogram":
-    Opt.some(StorageMetricKindChoiceKind.Histogram)
+    Opt.some(LcnNSMetricsSourceMetricKindKind.Histogram)
   of "summary":
-    Opt.some(StorageMetricKindChoiceKind.Summary)
+    Opt.some(LcnNSMetricsSourceMetricKindKind.Summary)
   else:
-    Opt.none(StorageMetricKindChoiceKind)
+    Opt.none(LcnNSMetricsSourceMetricKindKind)
 
 func metricName(name: string): string =
   ## libstorage's prefix (`addMetricsPrefix`): redundant `logos`, `storage` and `_`
@@ -564,12 +567,12 @@ func metricName(name: string): string =
   else:
     "logos_storage_" & name[at .. ^1]
 
-var collected {.threadvar.}: seq[StorageMetric]
+var collected {.threadvar.}: seq[LcnNSMetricsSourceMetric]
 
 proc collect_metrics(
-    m: StorageModule, request: StorageCollectMetricsRequest
-): Result[StorageCollectMetricsResponse, InvocationFailure] =
-  ## `collectMetrics()`, typed: `value` is the float's decimal text (§3.6).
+    m: StorageModule, request: LcnNSMetricsSourceCollectMetricsRequest
+): Result[LcnNSMetricsSourceCollectMetricsResponse, InvocationFailure] =
+  ## `lcn.metrics_source.collect_metrics`: typed metrics with `logos_storage_` prefix.
   collected.setLen(0)
   {.cast(gcsafe).}:
     withLock defaultRegistry.lock:
@@ -587,12 +590,12 @@ proc collect_metrics(
             labelValues: openArray[string] = [],
             timestamp: Time,
         ) {.gcsafe, raises: [].} =
-          var ls: seq[StorageMetricLabel]
+          var ls: seq[LcnNSMetricsSourceLabel]
           for i in 0 ..< min(labels.len, labelValues.len):
-            ls.add StorageMetricLabel(name: labels[i], value: labelValues[i])
-          collected.add StorageMetric(
+            ls.add LcnNSMetricsSourceLabel(name: labels[i], value: labelValues[i])
+          collected.add LcnNSMetricsSourceMetric(
             name: metricName(name),
-            kind: StorageMetricKindChoice(kind: kind.get),
+            kind: LcnNSMetricsSourceMetricKind(kind: kind.get),
             help: help,
             value: $value,
             labels: ls,
@@ -603,10 +606,27 @@ proc collect_metrics(
         except CatchableError:
           discard
   ok(
-    StorageCollectMetricsResponse(
-      kind: StorageCollectMetricsResponseKind.Map_metrics,
+    LcnNSMetricsSourceCollectMetricsResponse(
+      kind: LcnNSMetricsSourceCollectMetricsResponseKind.Map_metrics,
       arm_Map_metrics:
-        StorageCollectMetricsResponseARMapMetricsMap(metrics: move collected),
+        LcnNSMetricsSourceCollectMetricsResponseARMapMetricsMap(metrics: move collected),
+    )
+  )
+
+proc collect_open_metrics_text(
+    m: StorageModule, request: LcnNSMetricsSourceCollectOpenMetricsTextRequest
+): Result[LcnNSMetricsSourceCollectOpenMetricsTextResponse, InvocationFailure] =
+  ok(
+    LcnNSMetricsSourceCollectOpenMetricsTextResponse(
+      kind: LcnNSMetricsSourceCollectOpenMetricsTextResponseKind.Map_failure,
+      arm_Map_failure: LcnNSMetricsSourceCollectOpenMetricsTextResponseARMapFailureMap(
+        failure: LcnNSMetricsSourceFailure(
+          code: LcnNSMetricsSourceFailureCodeChoice(
+            kind: LcnNSMetricsSourceFailureCodeChoiceKind.Unavailable
+          ),
+          detail: Opt.some("use collect_metrics"),
+        )
+      ),
     )
   )
 
@@ -1192,5 +1212,134 @@ proc connect(
   (await m.data.connect(request.peer_id, request.addrs.get(@[]))).isOkOr:
     return refuseWith(R, error)
   answer(R, Map, arm_Map, StorageConnectResponseARMapMap())
+
+# Storage Name Service (SNS, v0.6.0) ---------------------------------------------------
+
+proc name_publish(
+    m: StorageModule, request: StorageNamePublishRequest, inv: Invocation
+): Future[Result[StorageNamePublishResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageNamePublishResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let cid = parseCidText(request.cid).valueOr:
+    return refuseWith(R, error)
+  let sequence =
+    if request.seqnum.isSome and request.seqnum.get != 0'u64:
+      request.seqnum
+    else:
+      Opt.none(uint64)
+  try:
+    let signed = (
+      await m.node.server.namePublisher.publish(request.label, cid, sequence)
+    ).valueOr:
+      let code =
+        if "seqnum" in error.msg or "Label" in error.msg:
+          StorageFailureCodeKind.Invalid_argument
+        else:
+          StorageFailureCodeKind.Failed
+      return refuse(R, code, error.msg)
+    return answer(
+      R,
+      Map_name_key,
+      arm_Map_name_key,
+      StorageNamePublishResponseARMapNameKeyMap(name_key: nameKeyString(signed)),
+    )
+  except CancelledError:
+    return refuse(R, StorageFailureCodeKind.Unavailable, "operation cancelled")
+
+proc name_stop_publishing(
+    m: StorageModule, request: StorageNameStopPublishingRequest, inv: Invocation
+): Future[Result[StorageNameStopPublishingResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageNameStopPublishingResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  try:
+    (await m.node.server.namePublisher.stopPublishing(request.label)).isOkOr:
+      let code =
+        if "Label" in error.msg:
+          StorageFailureCodeKind.Invalid_argument
+        else:
+          StorageFailureCodeKind.Failed
+      return refuse(R, code, error.msg)
+    return answer(R, Map, arm_Map, StorageNameStopPublishingResponseARMapMap())
+  except CancelledError:
+    return refuse(R, StorageFailureCodeKind.Unavailable, "operation cancelled")
+
+proc name_refresh(
+    m: StorageModule, request: StorageNameRefreshRequest, inv: Invocation
+): Future[Result[StorageNameRefreshResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageNameRefreshResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let name = parseName(request.name_key).valueOr:
+    return refuse(R, StorageFailureCodeKind.Invalid_argument, error.msg)
+  try:
+    (await m.node.server.node.discovery.refresh(name)).isOkOr:
+      let code =
+        if error.isNoNameRecordError:
+          StorageFailureCodeKind.Not_found
+        else:
+          StorageFailureCodeKind.Unavailable
+      return refuse(R, code, error.msg)
+    return answer(R, Map, arm_Map, StorageNameRefreshResponseARMapMap())
+  except CancelledError:
+    return refuse(R, StorageFailureCodeKind.Unavailable, "operation cancelled")
+
+proc name_resolve(
+    m: StorageModule, request: StorageNameResolveRequest, inv: Invocation
+): Future[Result[StorageNameResolveResponse, InvocationFailure]] {.async: (raises: []).} =
+  type R = StorageNameResolveResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let name = parseName(request.name_key).valueOr:
+    return refuse(R, StorageFailureCodeKind.Invalid_argument, error.msg)
+  try:
+    let cidOpt = (await m.node.server.node.discovery.resolve(name)).valueOr:
+      return refuse(R, StorageFailureCodeKind.Unavailable, error.msg)
+    let cidText =
+      if cidOpt.isSome:
+        Opt.some($cidOpt.get)
+      else:
+        Opt.none(string)
+    return answer(R, Map, arm_Map, StorageNameResolveResponseARMapMap(cid: cidText))
+  except CancelledError:
+    return refuse(R, StorageFailureCodeKind.Unavailable, "operation cancelled")
+
+proc name_is_key(
+    m: StorageModule, request: StorageNameIsKeyRequest
+): Result[StorageNameIsKeyResponse, InvocationFailure] =
+  type R = StorageNameIsKeyResponse
+  answer(
+    R,
+    Map_is_key,
+    arm_Map_is_key,
+    StorageNameIsKeyResponseARMapIsKeyMap(is_key: parseName(request.name_key).isOk),
+  )
+
+proc name_resolve_key(
+    m: StorageModule, request: StorageNameResolveKeyRequest, inv: Invocation
+): Future[Result[StorageNameResolveKeyResponse, InvocationFailure]] {.
+    async: (raises: [])
+.} =
+  type R = StorageNameResolveKeyResponse
+  if m.nodeStopped:
+    return refuse(R, StorageFailureCodeKind.Not_started, NodeStopped)
+  let publicKey = parsePublicKey(request.peer_id).valueOr:
+    return refuse(R, StorageFailureCodeKind.Invalid_argument, error.msg)
+  try:
+    let cidOpt = (
+      await m.node.server.node.discovery.resolve(publicKey, request.label)
+    ).valueOr:
+      return refuse(R, StorageFailureCodeKind.Unavailable, error.msg)
+    let cidText =
+      if cidOpt.isSome:
+        Opt.some($cidOpt.get)
+      else:
+        Opt.none(string)
+    return answer(R, Map, arm_Map, StorageNameResolveKeyResponseARMapMap(cid: cidText))
+  except CancelledError:
+    return refuse(R, StorageFailureCodeKind.Unavailable, "operation cancelled")
 
 exportStorageModule(StorageModule)
