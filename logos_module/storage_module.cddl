@@ -11,6 +11,12 @@ _implements = [
 ; contract's root, as the SDK's fake provider does, and acceptance fails when the root
 ; changes and this literal does not.
 ;
+; This is v2, frozen in contracts/v2.cddl: changing any declaration makes a v3 (G480).
+; v2 does not extend v1 (contracts/v1.cddl, frozen; COMMITMENT l.966-976): v1's
+; `storage.collect_metrics` went, with its two types, when `lcn.metrics_source` came, whose
+; `collect_metrics` has the same bare name (INTERFACE l.319-322). What names v1's root (a
+; consumer, a route, a policy rule) does not reach v2 until it names v2's.
+;
 ; Shapes: every response is `{ <result> } / { failure: storage.failure }`. Each method
 ; lists the codes it can give, besides `not-started` (the node is stopped: every method
 ; that needs it, G97) and `failed` (anything else, with a detail).
