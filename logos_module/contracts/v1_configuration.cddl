@@ -1,0 +1,155 @@
+; storage_module's configuration schema (CONFIG §2; plan §3.3, G426, D21, G147).
+; A supporting schema, resolved against itself and the common schema only; its root is
+; `storage.configuration` (`lcn-gen kit --configuration-root:storage.configuration`).
+;
+; Every field is optional, and an absent field takes the module's default: the schema
+; subset has no default control (INTERFACE §1.7), so the defaults are named constants in
+; src/module/config.nim, and the README lists them. They are storage's own defaults at
+; the pinned commit, with one stated difference: an absent `network.nat` is `extip` at
+; a default address, with no port mapping (the owner's F1), where storage's own default
+; is "auto".
+;
+; No floats (`nat_tuning.min_confidence_permille` stands for storage's 0.6), durations
+; are `*_ms`, sizes are bytes. The only paths are `files.import_roots` and
+; `files.export_roots` (plan §3.7). Excluded on purpose: a configuration file, the data
+; directory (always the module's state directory), a log file, the metrics HTTP server,
+; the REST API and the key file (plan §3.3's table).
+
+storage.configuration = {
+  ? log: storage.config_log,
+  ? network: storage.config_network,
+  ? discovery: storage.config_discovery,
+  ? mix: storage.config_mix,
+  ? node: storage.config_node,
+  ? store: storage.config_store,
+  ? fetch: storage.config_fetch,
+  ? files: storage.config_files,
+}
+
+storage.config_log_level =
+  "trace" / "debug" / "info" / "notice" / "warn" / "error" / "fatal"
+
+; Written to standard error only. Default: level "info", format "text", no topics.
+storage.config_log = {
+  ? level: storage.config_log_level,
+  ? topics: [* storage.config_log_topic],
+  ? format: "text" / "json" / "none",
+}
+
+storage.config_log_topic = {
+  topic: tstr .size (1..64),
+  level: storage.config_log_level,
+}
+
+; A signed peer record as text ("spr:" and base64url), checked by decoding.
+storage.config_spr = tstr .size (1..2048)
+
+storage.config_network = {
+  ; An IPv4 or IPv6 address, checked. Default "0.0.0.0".
+  ? listen_ip: tstr .size (1..64),
+  ; 0 = any free port. Default 0.
+  ? listen_port: uint16,
+  ; Absent (the default): `extip` at a default address, so no port-mapping request
+  ; (UPnP, NAT-PMP or PCP) is ever sent. The address is the listen address when it is
+  ; not a wildcard; else the interface address toward the first bootstrap address that
+  ; is an IP, or failing that the default route's; else 127.0.0.1. It is found at each
+  ; start, with no packet sent and no name looked up. Behind NAT such a node downloads
+  ; but cannot serve. "auto" maps a port on the router when AutoNAT finds the node
+  ; unreachable, and needs at least one `bootstrap` node. `extip` announces that
+  ; address only.
+  ? nat: "auto" / storage.config_extip,
+  ? bootstrap: [* storage.config_spr],
+  ; Default 160.
+  ? max_peers: uint32,
+  ; Default "Logos Storage".
+  ? agent: tstr .size (1..64),
+  ; Each needs `nat` = `extip`, set explicitly. Default false.
+  ? autonat_server: bool,
+  ? relay_server: bool,
+  ? nat_tuning: storage.config_nat_tuning,
+}
+
+storage.config_extip = {
+  extip: tstr .size (1..64),
+}
+
+; Storage's `--nat-*` options, with storage's defaults.
+storage.config_nat_tuning = {
+  ? schedule_interval_ms: uint64,
+  ? num_peers_to_ask: uint32,
+  ? max_queue_size: uint32,
+  ; Thousandths: 600 is storage's 0.6. At most 1000.
+  ? min_confidence_permille: uint16,
+  ; Storage's `--nat-observed-addr-min-count`: how many identify replies must show an
+  ; address before it is used. A field may not end in `_count` (INTERFACE §1.3).
+  ? observed_addr_min_replies: uint32,
+  ? max_relays: uint32,
+  ? port_mapping_discover_timeout_ms: uint32,
+  ? port_mapping_timeout_ms: uint32,
+  ? port_mapping_recheck_period_ms: uint32,
+}
+
+; Defaults 10 and 2.
+storage.config_discovery = {
+  ? table_ip_limit: uint32,
+  ? bucket_ip_limit: uint32,
+}
+
+storage.config_mix = {
+  ; Default false.
+  ? enabled: bool,
+  ; The relay pool, typed; converted to the inline JSON storage reads (G147).
+  ? pool: [* storage.config_mix_relay],
+  ? dht_proxies: [* storage.config_spr],
+  ? dht_proxy_max_in_flight: uint32,
+}
+
+storage.config_mix_relay = {
+  peer_id: tstr .size (1..128),
+  multiaddr: tstr .size (1..256),
+  mix_public_key: tstr .size (1..256),
+  libp2p_public_key: tstr .size (1..256),
+}
+
+storage.config_node = {
+  ; 0 = min(cores, 16), storage's default.
+  ? threads: uint16,
+}
+
+storage.config_store = {
+  ; Default "fs".
+  ? kind: "fs" / "sqlite" / "leveldb",
+  ? quota_bytes: uint64,
+  ? block_ttl_ms: uint64,
+  ? maintenance_interval_ms: uint64,
+  ? maintenance_blocks: uint32,
+  ? block_retries: uint32,
+  ; Default true.
+  ? advertise_content: bool,
+}
+
+; How `lcn.storage_fetch` is served (plan §3.4, §3.5), with the defaults in brackets.
+storage.config_fetch = {
+  ; Reads and lookups over mix (G147) [false]. Needs `mix.enabled`.
+  ? private: bool,
+  ; The bound on a manifest lookup [60000]; over mix [120000].
+  ? lookup_timeout_ms: uint32,
+  ? private_lookup_timeout_ms: uint32,
+  ; A direct read's wait for its blocks [60000]. A private read waits until the
+  ; private lookup bound plus this, after the call began.
+  ? read_timeout_ms: uint32,
+  ; An unclaimed background download with no read waiting ends after this [30000].
+  ? download_idle_ms: uint32,
+  ; With bootstrap nodes: `ready` becomes `offline` after no peer has been connected
+  ; and no probe of a routing-table peer answered for this long [30000] (G427).
+  ? offline_after_ms: uint32,
+  ; `starting` becomes `offline` after this long [120000].
+  ? network_phase_timeout_ms: uint32,
+}
+
+; Absolute directories in the module's own namespace, compared after resolving
+; symbolic links. Both empty by default, so the path methods are off (plan §3.7).
+storage.config_files = {
+  ? import_roots: [* tstr .size (1..4096)],
+  ? export_roots: [* tstr .size (1..4096)],
+}

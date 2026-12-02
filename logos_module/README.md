@@ -314,11 +314,31 @@ x86_64-linux, aarch64-linux and aarch64-darwin, against the split Logos Core SDK
 - **The suites run the package's library** with `N4_MODULE_LIBRARY=<package>/lib/liblogos_storage_module.dylib`
   (`.so` on Linux), as above.
 
-## The configuration schema is frozen
+## The contract's versions, and the frozen configuration schema
 
-Every declaration in `storage_module_configuration.cddl` is frozen, and so are the defaults
-`src/module/config.nim` applies: a change to either is a new version of the module ([DECISIONS G480]).
-Comments stay free.
+The contract is at **v2**, and **v2 does not extend v1** ([DECISIONS G480], the owner, 2026-12-02).
+`storage.collect_metrics` went, with its two types, when the module took `lcn.metrics_source`, whose
+`collect_metrics` has the same bare name (INTERFACE l.319-322), so it cannot come back. v2 also adds the
+name service (`storage.name_*`). A consumer, route or policy rule that names v1's root does not reach v2:
+it has to name v2's, and take metrics from `lcn.metrics_source`.
+
+`contracts/` holds the frozen records:
+- `v1.cddl` and `v1_configuration.cddl`, the contract and its configuration schema as frozen at
+  `ca6b8687`;
+- `v2.cddl`, the contract as it is now. v2 has no configuration schema of its own: v1's holds, with
+  the same schema commitment, so a configuration retained under v1 stays eligible (CONFIGURATION l.145);
+- `v1.freeze` and `v2.freeze`, a line for each text, in that order: `<commit> <path> <schema root>`.
+
+Every declaration of both documents is frozen, and so are the defaults `src/module/config.nim` applies.
+A change to one is a new version, with its own record, never an edit in place. Comments stay free: they
+are no part of a root (COMMITMENT l.196). The kit embeds the contract's text, though, so after a change
+to a comment `generated/` is written again. `tests/test_contract_freeze` recomputes the roots from the
+records, and fails when a declaration of the live contract or schema is not the frozen one. It needs
+only the SDK, `results` and `unittest2`.
+
+Since storage v0.6.0, `network.nat_tuning.max_queue_size` and `network.nat_tuning.min_confidence_permille`
+have no effect: storage removed both settings, and the frozen schema keeps the members. A
+`min_confidence_permille` over 1000 is still refused.
 
 ## `library_version` in a build without storage's git history
 
