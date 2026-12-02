@@ -187,6 +187,42 @@ own Request or Response, over the caller's route; nothing relays it through the 
   about 18 KB/s after that (the N-4.1 spike's S7, plan §5.3), since each of a round trip's six hops adds a random
   delay with a 100 ms mean. A real mix network is slower.
 
+## Names: the Storage Name Service
+
+The `storage.name_*` methods (v2) wrap storage v0.6.0's name service (`storage/naming/`): a signed DHT
+record that maps a label under a node's key to a CID, and can be published again with another CID.
+
+- **A name is the node's, not the caller's.** Records are signed with the node's identity key, so every
+  caller granted `storage.name_publish` or `storage.name_stop_publishing` shares one set of labels, and
+  can replace or drop a label another caller published. Grant both as you grant the administrative
+  methods. The other four change no name of the node's.
+- **`name_publish`** signs the record, keeps it in the node's metadata store, advertises it and answers
+  its `name_key`. An advertisement that fails is only logged, so the answer does not say that a peer holds
+  the record. `seqnum` is the current time in seconds when it is absent or 0. One lower than the stored record's, or
+  equal to it with another CID, is `invalid-argument`.
+- **Lifetime.** A record expires after 8 hours. While the node runs, storage signs and advertises every
+  stored record again at each start and every 4 hours. Records signed by another key (a replaced
+  `<state>/key`, "Keys" below) stay in the store and are skipped.
+- **`name_stop_publishing`** deletes the stored record. Copies in the DHT stay until they expire.
+- **`name_resolve`** (by name key) and **`name_resolve_key`** (by the publisher's peer id and the label)
+  answer without `cid` when the DHT has no record. A peer id that does not hold its public key is
+  `invalid-argument`.
+- **`name_refresh`** advertises the record the DHT holds again, unchanged. Any node can do it, and it does
+  not extend the expiry. `not-found` when there is none.
+- **`name_is_key`** only parses its argument, and answers while the node is stopped. The others answer
+  `not-started` then.
+
+## Metrics: `lcn.metrics_source`
+
+v2 implements the shared interface `lcn.metrics_source` (logos-sdk-common,
+`contracts/lcn_metrics_source.cddl`), which `openmetrics_module` collects from over a route:
+- **`collect_metrics`** answers the process's metrics registry, typed. Storage's own metrics are named
+  `logos_storage_...`, values are the float's decimal text, and `nim_runtime_info` is left out. It answers
+  while the node is stopped too.
+- **`collect_open_metrics_text`** always answers `unavailable`, "use collect_metrics".
+
+v1's `storage.collect_metrics` is gone ("The contract's versions" below). There is no metrics HTTP server.
+
 ## Keys: the two files in the state directory
 
 The node's identity is two files in its state directory. There is no method to import a key: an
