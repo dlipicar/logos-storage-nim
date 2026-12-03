@@ -43,8 +43,10 @@ _implements = [
 ; proxies (`mix.enabled`, `mix.dht_proxies`), else `mix-not-configured`.
 ;
 ; The administrative methods (`start`, `stop`, `set_log_level`, `connect`,
-; `set_advertise`, `remove`, `data_dir`) are ordinary methods; the node's policy grants
-; them, by method, to the orchestrator and the operator only.
+; `set_advertise`, `remove`, `data_dir`, `name_publish`, `name_stop_publishing`) are
+; ordinary methods, so keeping them apart is the policy's part. A policy that gives a
+; caller this contract's data methods names them (`access.methods`) and leaves the
+; administrative ones out: those are for the orchestrator and the operator only.
 
 ; -- common types --
 

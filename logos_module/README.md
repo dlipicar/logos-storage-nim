@@ -194,12 +194,19 @@ record that maps a label under a node's key to a CID, and can be published again
 
 - **A name is the node's, not the caller's.** Records are signed with the node's identity key, so every
   caller granted `storage.name_publish` or `storage.name_stop_publishing` shares one set of labels, and
-  can replace or drop a label another caller published. Grant both as you grant the administrative
-  methods. The other four change no name of the node's.
+  can replace or drop a label another caller published. Both are administrative methods: a policy that
+  gives a caller this contract's data methods names them (`access.methods`) and leaves these two out. The
+  other four change no name of the node's.
+- **The caller chooses what the node signs:** the label and the CID, with the node's identity key. A CID is
+  any CIDv1 of up to 128 bytes, and nothing checks that the store holds its object. The signature is made
+  under the domain `logos-name-record` (`storage/naming/record.nim`), so it counts for a name record only.
 - **`name_publish`** signs the record, keeps it in the node's metadata store, advertises it and answers
   its `name_key`. An advertisement that fails is only logged, so the answer does not say that a peer holds
-  the record. `seqnum` is the current time in seconds when it is absent or 0. One lower than the stored record's, or
-  equal to it with another CID, is `invalid-argument`.
+  the record.
+- **`seqnum` is the caller's.** Absent or 0, it is the current time in seconds. One lower than the stored
+  record's, or equal to it with another CID, is `invalid-argument`. So after a publish at the highest
+  value, the default is refused as lower until `name_stop_publishing` deletes the stored record. The DHT's
+  copies at the high value still win over a newer record with a lower one, until they expire.
 - **Lifetime.** A record expires after 8 hours. While the node runs, storage signs and advertises every
   stored record again at each start and every 4 hours. Records signed by another key (a replaced
   `<state>/key`, "Keys" below) stay in the store and are skipped.
@@ -369,15 +376,61 @@ it has to name v2's, and take metrics from `lcn.metrics_source`.
 - `v1.freeze` and `v2.freeze`, a line for each text, in that order: `<commit> <path> <schema root>`.
 
 Every declaration of both documents is frozen, and so are the defaults `src/module/config.nim` applies.
-A change to one is a new version, with its own record, never an edit in place. Comments stay free: they
-are no part of a root (COMMITMENT l.196). The kit embeds the contract's text, though, so after a change
-to a comment `generated/` is written again. `tests/test_contract_freeze` recomputes the roots from the
-records, and fails when a declaration of the live contract or schema is not the frozen one. It needs
-only the SDK, `results` and `unittest2`.
+A change to one is a new version, with its own record, never an edit in place.
+`tests/test_contract_freeze` recomputes the roots from the records, and fails when a declaration of the
+live contract or schema is not the frozen one. It needs only the SDK, `results` and `unittest2`.
 
-Since storage v0.6.0, `network.nat_tuning.max_queue_size` and `network.nat_tuning.min_confidence_permille`
-have no effect: storage removed both settings, and the frozen schema keeps the members. A
-`min_confidence_permille` over 1000 is still refused.
+**Comments.**
+- **The contract's are free:** they are no part of a root (COMMITMENT l.196). The kit embeds the contract's
+  text, though, so after a change to one `generated/` is written again.
+- **The configuration schema's are not.** The freeze compares declarations only, but core identifies an
+  instance's configuration binding by `bindingDigest` (logos-core-nim, `src/logos_core/runtime/config.nim`),
+  a hash over the document's whole text. A changed comment is a changed binding, so every existing
+  instance must be replaced by a new one (CONFIGURATION l.255): its state transferred, its configuration
+  supplied again. Do not edit a comment there without a reason that is worth that. Corrections to what the
+  schema's comments say go here, below.
+
+### What storage v0.6.0 changed under the frozen schema
+
+`a8baf69d` moved the module from storage `4fe02344` to `31291f47`. The schema kept its members, and these
+now do something else than at `ca6b8687`. Where a comment in the schema says otherwise, this list holds.
+
+`network.nat_tuning`:
+- **`max_queue_size`, `min_confidence_permille`:** no effect, since storage removed both settings. A
+  `max_queue_size` of 0 was refused at `ca6b8687`, and is accepted now. A `min_confidence_permille` over
+  1000 is still refused.
+- **`num_peers_to_ask`:** was how many peers an AutoNAT round contacted. Now it is the target number of
+  connected peers eligible for AutoNAT callbacks. Below it, the node looks for AutoNAT servers through
+  service discovery and connects to them. 0 is refused, as before.
+- **`observed_addr_min_replies`:** was how many identify replies must show an address before it is used.
+  Now it is how many distinct peers must report the same address before AutoNAT probes it. It is capped at
+  the number of bootstrap nodes, as before.
+- **`schedule_interval_ms`:** is also the interval of those service lookups now, and of the lookups for
+  relays and DHT proxies. With `mix.enabled` it counts at `nat` = `extip` too.
+- **`max_relays`:** is also how many relays the node keeps looking for.
+
+`mix`:
+- **`dht_proxies`:** `_init` accepts every value it accepted, since it only parses the records. What a
+  record is good for changed:
+  - it is used only when it carries a `/mix` address of its own peer, where a plain address was enough.
+    A record without one is skipped, with no error;
+  - the protocol is `/storage/dht-proxy/2.0.0`, over the Mix transport, which nodes of before v0.6.0 do not
+    speak;
+  - only a node run with storage's `--dht-proxy-server` answers, and the module never sets it. So another
+    storage_module with `mix.enabled`, which answered at `ca6b8687`, does not now;
+  - proxies that service discovery finds are used as well. With no usable one, private lookups fail.
+- **`dht_proxy_max_in_flight`:** no effect, since only a DHT proxy server reads it.
+- **`pool`:** was the whole relay pool. Its members stay in the pool, and relays found by service discovery
+  are added.
+- **`enabled`, with `nat` = `extip`:** the node also advertises itself as a Mix relay.
+
+`network.autonat_server` and `network.relay_server`: the node also advertises the service in service
+discovery.
+
+**At each bump of storage,** diff `storage/conf.nim` and where its settings are read: removed settings,
+defaults, descriptions, validation. Record here each change of effect under the frozen schema. One that
+makes a frozen-valid value fail `_init`, or changes what an absent member does, is decided before the
+bump merges.
 
 ## `library_version` in a build without storage's git history
 
