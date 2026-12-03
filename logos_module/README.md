@@ -187,6 +187,49 @@ own Request or Response, over the caller's route; nothing relays it through the 
   about 18 KB/s after that (the N-4.1 spike's S7, plan §5.3), since each of a round trip's six hops adds a random
   delay with a 100 ms mean. A real mix network is slower.
 
+## Names: the Storage Name Service
+
+The `storage.name_*` methods (v2) wrap storage v0.6.0's name service (`storage/naming/`): a signed DHT
+record that maps a label under a node's key to a CID, and can be published again with another CID.
+
+- **A name is the node's, not the caller's.** Records are signed with the node's identity key, so every
+  caller granted `storage.name_publish` or `storage.name_stop_publishing` shares one set of labels, and
+  can replace or drop a label another caller published. Both are administrative methods: a policy that
+  gives a caller this contract's data methods names them (`access.methods`) and leaves these two out. The
+  other four change no name of the node's.
+- **The caller chooses what the node signs:** the label and the CID, with the node's identity key. A CID is
+  any CIDv1 of up to 128 bytes, and nothing checks that the store holds its object. The signature is made
+  under the domain `logos-name-record` (`storage/naming/record.nim`), so it counts for a name record only.
+- **`name_publish`** signs the record, keeps it in the node's metadata store, advertises it and answers
+  its `name_key`. An advertisement that fails is only logged, so the answer does not say that a peer holds
+  the record.
+- **`seqnum` is the caller's.** Absent or 0, it is the current time in seconds. One lower than the stored
+  record's, or equal to it with another CID, is `invalid-argument`. So after a publish at the highest
+  value, the default is refused as lower until `name_stop_publishing` deletes the stored record. The DHT's
+  copies at the high value still win over a newer record with a lower one, until they expire.
+- **Lifetime.** A record expires after 8 hours. While the node runs, storage signs and advertises every
+  stored record again at each start and every 4 hours. Records signed by another key (a replaced
+  `<state>/key`, "Keys" below) stay in the store and are skipped.
+- **`name_stop_publishing`** deletes the stored record. Copies in the DHT stay until they expire.
+- **`name_resolve`** (by name key) and **`name_resolve_key`** (by the publisher's peer id and the label)
+  answer without `cid` when the DHT has no record. A peer id that does not hold its public key is
+  `invalid-argument`.
+- **`name_refresh`** advertises the record the DHT holds again, unchanged. Any node can do it, and it does
+  not extend the expiry. `not-found` when there is none.
+- **`name_is_key`** only parses its argument, and answers while the node is stopped. The others answer
+  `not-started` then.
+
+## Metrics: `lcn.metrics_source`
+
+v2 implements the shared interface `lcn.metrics_source` (logos-sdk-common,
+`contracts/lcn_metrics_source.cddl`), which `openmetrics_module` collects from over a route:
+- **`collect_metrics`** answers the process's metrics registry, typed. Storage's own metrics are named
+  `logos_storage_...`, values are the float's decimal text, and `nim_runtime_info` is left out. It answers
+  while the node is stopped too.
+- **`collect_open_metrics_text`** always answers `unavailable`, "use collect_metrics".
+
+v1's `storage.collect_metrics` is gone ("The contract's versions" below). There is no metrics HTTP server.
+
 ## Keys: the two files in the state directory
 
 The node's identity is two files in its state directory. There is no method to import a key: an
@@ -239,17 +282,18 @@ changes.
 
 ## Running under logosd
 
-`tests/test_module_hosted` drives the module as an operator does: core's logosd, logos-module-host and
-logosctl, built from the core checkout `LCN_CORE_DIR` names, with the module's library built against
-that commit's SDK (`tests/helpers/hosted.nim`, `tools/corebuild.nim`). Its daemon configuration is the
-model for a deployment:
+`tests/test_module_hosted` drives the module as an operator does: logosd and logosctl, built from the
+logosd-nim checkout `LCN_DAEMON_DIR` names, and the logos-module-host of the core that checkout is built
+with, with the module's library built against its SDK (`tests/helpers/hosted.nim`,
+`tools/corebuild.nim`). Its daemon configuration is the model for a deployment:
 - storage_module `hosted_dynamic`, placement `process`, in `orchestration.start`, with its
   configuration declaration and a provisioned value;
 - `runtime.stop_deadline_ms` 15000 and `shutdown_grace_ms` 20000: past the stop deadline a Module Host
   is ended, and the stop deadline leaves room for the close of a large repository;
 - `transport.write_stall_timeout_ms` 10000, so a 1 MiB response is not cut off while its reader is busy;
-- an operator rule that lets `lcn_call` discover both contract views (`storage_module` and
-  `lcn.storage_fetch`) and route to and call the primary one, for `logosctl call storage_module …`;
+- `implements` with both interfaces' roots, `lcn.storage_fetch` and `lcn.metrics_source`;
+- an operator rule that lets `lcn_call` discover the three contract views (`storage_module` and the two
+  interfaces) and route to and call the primary one, for `logosctl call storage_module …`;
 - no `orchestration.restart`: the orchestrator's default policy realizes the instance again in a new
   host as soon as its host ends by itself.
 
@@ -263,11 +307,13 @@ start, every finished object is held and readable, an unfinished upload has no m
 expire by the block TTL. The suite ends the host once the close's log line is written and before the stop
 answers. The close takes a few milliseconds, so the end can come just after it. The restart policy opens
 the repository again at once, in a new host; the instance's `host-terminated` state lasts only until then,
-so the suite tells the end by logosd's log line `runtime: the Module Host of storage ended unexpectedly`.
+so the suite tells the end by logosd's log line: `runtime: the Module Host of storage ended unexpectedly`,
+or `… ended: the carrier to the Module Host failed`, when the carrier's failure came first (G268).
 
-To run it: `LCN_CORE_DIR=<core checkout>`, whose `src/` and `sdk/` are committed. `N4_HOSTS` builds core's
-programs `orc`, `refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and
-`orc` otherwise, so the release library goes with the release hosts. `N4_KEEP_HOSTED=1` keeps the
+To run it: `LCN_DAEMON_DIR=<logosd-nim checkout>`, set up with `nimble setup -l` (its `nimble.paths` names
+the core and the SDK), its sources and `nimble.lock` committed. `N4_HOSTS` builds the programs `orc`,
+`refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and `orc` otherwise, so
+the release library goes with the release hosts. `N4_KEEP_HOSTED=1` keeps the
 deployment's directory and logs. `N4_MODULE_LIBRARY=<file>` runs a library built elsewhere, the Nix
 package's, in place of the suite's own build, whatever the test build's mode; `tools/fetch_bundle` takes
 it too, and names it in the bundle's `build.txt`. `tests/test_env_switches` uses the same harness for
@@ -314,11 +360,77 @@ x86_64-linux, aarch64-linux and aarch64-darwin, against the split Logos Core SDK
 - **The suites run the package's library** with `N4_MODULE_LIBRARY=<package>/lib/liblogos_storage_module.dylib`
   (`.so` on Linux), as above.
 
-## The configuration schema is frozen
+## The contract's versions, and the frozen configuration schema
 
-Every declaration in `storage_module_configuration.cddl` is frozen, and so are the defaults
-`src/module/config.nim` applies: a change to either is a new version of the module ([DECISIONS G480]).
-Comments stay free.
+The contract is at **v2**, and **v2 does not extend v1** ([DECISIONS G480], the owner, 2026-12-02).
+`storage.collect_metrics` went, with its two types, when the module took `lcn.metrics_source`, whose
+`collect_metrics` has the same bare name (INTERFACE l.319-322), so it cannot come back. v2 also adds the
+name service (`storage.name_*`). A consumer, route or policy rule that names v1's root does not reach v2:
+it has to name v2's, and take metrics from `lcn.metrics_source`.
+
+`contracts/` holds the frozen records:
+- `v1.cddl` and `v1_configuration.cddl`, the contract and its configuration schema as frozen at
+  `ca6b8687`;
+- `v2.cddl`, the contract as it is now. v2 has no configuration schema of its own: v1's holds, with
+  the same schema commitment, so a configuration retained under v1 stays eligible (CONFIGURATION l.145);
+- `v1.freeze` and `v2.freeze`, a line for each text, in that order: `<commit> <path> <schema root>`.
+
+Every declaration of both documents is frozen, and so are the defaults `src/module/config.nim` applies.
+A change to one is a new version, with its own record, never an edit in place.
+`tests/test_contract_freeze` recomputes the roots from the records, and fails when a declaration of the
+live contract or schema is not the frozen one. It needs only the SDK, `results` and `unittest2`.
+
+**Comments.**
+- **The contract's are free:** they are no part of a root (COMMITMENT l.196). The kit embeds the contract's
+  text, though, so after a change to one `generated/` is written again.
+- **The configuration schema's are not.** The freeze compares declarations only, but core identifies an
+  instance's configuration binding by `bindingDigest` (logos-core-nim, `src/logos_core/runtime/config.nim`),
+  a hash over the document's whole text. A changed comment is a changed binding, so every existing
+  instance must be replaced by a new one (CONFIGURATION l.255): its state transferred, its configuration
+  supplied again. Do not edit a comment there without a reason that is worth that. Corrections to what the
+  schema's comments say go here, below.
+
+### What storage v0.6.0 changed under the frozen schema
+
+`a8baf69d` moved the module from storage `4fe02344` to `31291f47`. The schema kept its members, and these
+now do something else than at `ca6b8687`. Where a comment in the schema says otherwise, this list holds.
+
+`network.nat_tuning`:
+- **`max_queue_size`, `min_confidence_permille`:** no effect, since storage removed both settings. A
+  `max_queue_size` of 0 was refused at `ca6b8687`, and is accepted now. A `min_confidence_permille` over
+  1000 is still refused.
+- **`num_peers_to_ask`:** was how many peers an AutoNAT round contacted. Now it is the target number of
+  connected peers eligible for AutoNAT callbacks. Below it, the node looks for AutoNAT servers through
+  service discovery and connects to them. 0 is refused, as before.
+- **`observed_addr_min_replies`:** was how many identify replies must show an address before it is used.
+  Now it is how many distinct peers must report the same address before AutoNAT probes it. It is capped at
+  the number of bootstrap nodes, as before.
+- **`schedule_interval_ms`:** is also the interval of those service lookups now, and of the lookups for
+  relays and DHT proxies. With `mix.enabled` it counts at `nat` = `extip` too.
+- **`max_relays`:** is also how many relays the node keeps looking for.
+
+`mix`:
+- **`dht_proxies`:** `_init` accepts every value it accepted, since it only parses the records. What a
+  record is good for changed:
+  - it is used only when it carries a `/mix` address of its own peer, where a plain address was enough.
+    A record without one is skipped, with no error;
+  - the protocol is `/storage/dht-proxy/2.0.0`, over the Mix transport, which nodes of before v0.6.0 do not
+    speak;
+  - only a node run with storage's `--dht-proxy-server` answers, and the module never sets it. So another
+    storage_module with `mix.enabled`, which answered at `ca6b8687`, does not now;
+  - proxies that service discovery finds are used as well. With no usable one, private lookups fail.
+- **`dht_proxy_max_in_flight`:** no effect, since only a DHT proxy server reads it.
+- **`pool`:** was the whole relay pool. Its members stay in the pool, and relays found by service discovery
+  are added.
+- **`enabled`, with `nat` = `extip`:** the node also advertises itself as a Mix relay.
+
+`network.autonat_server` and `network.relay_server`: the node also advertises the service in service
+discovery.
+
+**At each bump of storage,** diff `storage/conf.nim` and where its settings are read: removed settings,
+defaults, descriptions, validation. Record here each change of effect under the frozen schema. The baseline
+is every value that a released version accepted under the same schema commitment: a change that makes one
+fail `_init`, or changes what an absent member does, is decided before the bump merges.
 
 ## `library_version` in a build without storage's git history
 

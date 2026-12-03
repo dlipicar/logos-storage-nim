@@ -1,8 +1,8 @@
-## The lifecycle over core's binaries (plan §7.3; G430, G432): storage_module as a
-## `hosted_dynamic` operator instance of core's logosd, which the orchestrator starts,
-## driven as an operator drives it, with `logosctl` and `logosctl call` through `lcn_call`.
-## The builds and the daemon configuration are `helpers/hosted.nim`'s; `LCN_CORE_DIR`
-## names the core checkout, and unset, the suite says it did not run.
+## The lifecycle over the daemon's binaries (plan §7.3; G430, G432): storage_module as a
+## `hosted_dynamic` operator instance of logosd, which the orchestrator starts, driven as an
+## operator drives it, with `logosctl` and `logosctl call` through `lcn_call`. The builds
+## and the daemon configuration are `helpers/hosted.nim`'s; `LCN_DAEMON_DIR` names the
+## logosd-nim checkout, and unset, the suite says it did not run.
 ##
 ## The cases run in order over one session, as one deployment's life: the status, an
 ## object through the upload and download sessions, logosd's restart, `storage.stop` then
@@ -28,10 +28,16 @@ import ./helpers/hosted
 
 const
   CloseLine = "storage_module: closing the node" ## `innernode.stop`'s, at info
-  HostEndedLine = "runtime: the Module Host of " & Instance & " ended unexpectedly"
-    ## the Runtime's diagnostic, which logosd logs at info
+  HostEndedLines = [
+    "runtime: the Module Host of " & Instance & " ended unexpectedly",
+    "runtime: the Module Host of " & Instance &
+      " ended: the carrier to the Module Host failed",
+  ]
+    ## [DECISIONS G268 (d)] The Runtime's two diagnostics of an end nobody ordered, which
+    ## logosd logs at info. Which one a kill gives is a race: on Linux a socket whose other
+    ## side ended with frames unread answers ECONNRESET, a failure of the carrier.
 
-let coreDir = getEnv(CoreVar)
+let daemonDir = getEnv(DaemonVar)
 
 proc ms(since: MonoTime): int64 =
   (getMonoTime() - since).inMilliseconds
@@ -41,9 +47,9 @@ proc host(d: Deployment): Pid =
   result = d.storageHost()
   doAssert result != 0, "no host holds the storage instance's state"
 
-proc waitLine(d: Deployment, line: string, offset: int64, ms: int): bool =
-  ## Whether `line` is written to logosd's standard error past `offset` within `ms`. It
-  ## reads as soon as the file grows: the caller acts on the line at once.
+proc waitLine(d: Deployment, lines: openArray[string], offset: int64, ms: int): bool =
+  ## Whether one of `lines` is written to logosd's standard error past `offset` within
+  ## `ms`. It reads as soon as the file grows: the caller acts on the line at once.
   let until = getMonoTime() + initDuration(milliseconds = ms)
   var seen = offset
   while getMonoTime() < until:
@@ -53,8 +59,9 @@ proc waitLine(d: Deployment, line: string, offset: int64, ms: int): bool =
       f.setFilePos(offset)
       let text = f.readAll()
       f.close()
-      if line in text:
-        return true
+      for line in lines:
+        if line in text:
+          return true
       seen = size
 
 proc terminated(d: Deployment, pid: Pid, mark: int64): bool =
@@ -63,24 +70,24 @@ proc terminated(d: Deployment, pid: Pid, mark: int64): bool =
   ## logs, written past `mark`. Not the instance's `host-terminated` state: the
   ## orchestrator's restart policy, on by default, realizes the instance again in a new
   ## host, and on a slow build it is back to `ready` before a poll sees the state.
-  result = pid.gone(ShutdownGraceMs) and d.waitLine(HostEndedLine, mark, CallMs)
+  result = pid.gone(ShutdownGraceMs) and d.waitLine(HostEndedLines, mark, CallMs)
   if not result:
-    checkpoint("module status: " & d.moduleStatus())
+    checkpoint("module status: " & d.moduleStatus() & "\nlogosd's log:\n" & d.logText)
 
-if coreDir.len == 0:
-  suite "storage_module over core's logosd (plan §7.3)":
-    test "skipped: LCN_CORE_DIR is not set":
-      echo "  [skipped] LCN_CORE_DIR is not set: the lifecycle over core's binaries did not run (N-4 plan §7.3)"
+if daemonDir.len == 0:
+  suite "storage_module over logosd (plan §7.3)":
+    test "skipped: LCN_DAEMON_DIR is not set":
+      echo "  [skipped] LCN_DAEMON_DIR is not set: the lifecycle over logosd did not run (N-4 plan §7.3)"
       skip()
 else:
-  let built = prepare(coreDir)
-  echo "  core ", built.core, " (", built.hosts, "), storage ", built.storage
+  let built = prepare(daemonDir)
+  echo "  daemon ", built.daemon, " (", built.hosts, "), storage ", built.storage
   var d = newDeployment(built, "n4h")
   let big = content(3 * Mi + 7, "n4.5 hosted big")
   let one = content(1, "n4.5 hosted one")
   var bigCid, oneCid, peerId: string
 
-  suite "storage_module over core's logosd (plan §7.3)":
+  suite "storage_module over logosd (plan §7.3)":
     suiteTeardown:
       d.release()
       if not existsEnv("N4_KEEP_HOSTED"):
@@ -164,7 +171,7 @@ else:
       let pid = d.host()
       let mark = getFileSize(d.errPath)
       let stop = d.startCall("storage.stop")
-      let inClose = d.waitLine(CloseLine, mark, CallMs)
+      let inClose = d.waitLine([CloseLine], mark, CallMs)
       check kill(pid, SIGKILL) == 0
       check inClose
       # The stop never answered: the host ended between the close's start and the answer.

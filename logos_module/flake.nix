@@ -100,6 +100,22 @@
               touch $out
             '';
           });
+          # The contract against its frozen versions (contracts/; DECISIONS G480).
+          test-contract-freeze = pkg.overrideAttrs (_old: {
+            pname = "storage-module-contract-freeze";
+            buildPhase = ''
+              runHook preBuild
+              echo '--path:"${logos-sdk-common}"' >> nimble.paths
+              export HOME=$TMPDIR
+              nim c -r --hints:off --mm:refc $NIMFLAGS \
+                --nimcache:$TMPDIR/nimcache-freeze -o:$TMPDIR/test_contract_freeze \
+                logos_module/tests/test_contract_freeze.nim
+              runHook postBuild
+            '';
+            installPhase = ''
+              touch $out
+            '';
+          });
         }
       );
     };

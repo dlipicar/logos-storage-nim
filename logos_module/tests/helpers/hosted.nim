@@ -1,13 +1,14 @@
-## storage_module under core's logosd (plan §7.3, §4.1): the builds, the daemon
-## configuration, logosd as a child process, and `logosctl` as an operator runs it. For
+## storage_module under logosd (plan §7.3, §4.1): the builds, the daemon configuration,
+## logosd as a child process, and `logosctl` as an operator runs it. For
 ## `test_module_hosted` and `test_env_switches`.
 ##
-## `LCN_CORE_DIR` names a core checkout, whose `src/` and `sdk/` must be committed. The
-## harness builds that commit's logosd, logosctl, logos-module-host and `liblcn_call`, and
-## the module's library against that commit's SDK (`tools/corebuild.nim`), into
-## `logos_module/build/hosted/`: core's programs by core commit and `N4_HOSTS` (orc, refc
+## `LCN_DAEMON_DIR` names a logosd-nim checkout with its `nimble.paths`, whose sources and
+## `nimble.lock` must be committed. The harness builds that commit's logosd, logosctl and
+## `liblcn_call`, the logos-module-host of the core it is built with, and the module's
+## library against the SDK it is built with (`tools/corebuild.nim`), into
+## `logos_module/build/hosted/`: the programs by daemon commit and `N4_HOSTS` (orc, refc
 ## or orc-release; unset, orc-release for a release test build, else orc: plan §8), the
-## library by core commit, storage revision and mode. Each is reused while those are the
+## library by daemon commit, storage revision and mode. Each is reused while those are the
 ## same; a storage tree with changes rebuilds the library at each run. Builds of other
 ## commits or revisions are removed. `N4_MODULE_LIBRARY` names a library built
 ## elsewhere, the Nix package's, which is run in place of that build.
@@ -23,7 +24,7 @@
 ## - `runtime.module_host_env`: the poisoning environment (§4.1), each name set in
 ##   logosd's environment;
 ## - `capability-authority` with one operator rule: `lcn_call` may discover the module's
-##   two contract views and route to and call its primary contract (DAEMON.md §7a,
+##   three contract views and route to and call its primary contract (DAEMON.md §7a,
 ##   "Grants").
 ##
 ## A deployment's directory is under TMPDIR when its endpoints fit `sun_path`, else under
@@ -43,8 +44,8 @@ import ../../tools/corebuild
 export corebuild, json
 
 const
-  CoreVar* = "LCN_CORE_DIR"
-  HostsVar* = "N4_HOSTS" ## how core's programs are built (`hostBuild`)
+  DaemonVar* = "LCN_DAEMON_DIR"
+  HostsVar* = "N4_HOSTS" ## how the programs are built (`hostBuild`)
   Module* = "storage_module"
   Instance* = "storage"
   CliInstance = "lcn_call" ## [DAEMON.md §7a] the CLI module's reserved instance id
@@ -54,6 +55,14 @@ const
   CallMs* = 120_000 ## [IMPL] only bounds a wait for what comes
   Mi* = 1_048_576
   SessionMax = (when defined(macosx): 75 else: 79)
+  ## The shared interfaces the module implements, in logos_sdk_common's contracts.
+  Interfaces = ["lcn_storage_fetch.cddl", "lcn_metrics_source.cddl"]
+  ## What is built from a logosd-nim checkout: its sources, and the lock that names its
+  ## core and SDK.
+  DaemonSources = [
+    "logosd.nim", "logosctl.nim", "lcn_call.nim", "logos_daemon", "config.nims",
+    "nimble.lock",
+  ]
   ## [plan §4.1] The poisoning environment. Each of these names a directory of the
   ## deployment's, which must stay empty.
   PoisonDirs* = [
@@ -77,9 +86,10 @@ type
   Built* = object
     tools*: CoreTools
     library*: string
-    core*, storage*: string ## the core commit and the storage revision
+    daemon*, storage*: string ## the daemon commit and the storage revision
     hosts*: HostBuild
-    primary*, fetch*: seq[byte] ## the module's primary root and `lcn.storage_fetch`'s
+    primary*: seq[byte] ## the module's primary root
+    implements*: seq[seq[byte]] ## its interfaces' roots, in `_implements` order
 
   Ran* = object
     code*: int
@@ -139,30 +149,30 @@ proc hostBuild*(): HostBuild =
       CoreBuildError, HostsVar & "=" & given & ": not orc, refc or orc-release"
     )
 
-proc prepare*(core: string): Built =
-  ## Core's programs and the module's library for `core`'s commit (header).
-  let core = absolutePath(core)
-  result.core = coreCommit(core, ["src", "sdk"])
+proc prepare*(daemon: string): Built =
+  ## The programs and the module's library for `daemon`'s commit (header).
+  let daemon = absolutePath(daemon)
+  result.daemon = checkoutCommit(daemon, "logos_daemon", DaemonSources)
   result.storage = storageRevision()
   result.hosts = hostBuild()
   let root = storageTree / "logos_module" / "build" / "hosted"
   let libMode = (when defined(release): "release" else: "debug")
-  let libName = "module-" & result.core[0 ..< 12] & "-" & result.storage & "-" & libMode
-  # The other builds of this core and revision stay, for the next leg.
+  let libStem = "module-" & result.daemon[0 ..< 12] & "-" & result.storage & "-"
+  # The other builds of this daemon and revision stay, for the next leg.
   var keep: seq[string]
   for h in HostBuild:
-    keep.add("core-" & result.core & "-" & $h)
+    keep.add("daemon-" & result.daemon & "-" & $h)
   for m in ["release", "debug"]:
-    keep.add("module-" & result.core[0 ..< 12] & "-" & result.storage & "-" & m)
+    keep.add(libStem & m)
   keepOnly(root, keep)
-  let toolsDir = root / ("core-" & result.core & "-" & $result.hosts)
+  let toolsDir = root / ("daemon-" & result.daemon & "-" & $result.hosts)
   if fileExists(toolsDir / "built"):
     result.tools = coreToolsIn(toolsDir)
   else:
     removeDir(toolsDir)
-    result.tools = buildCoreTools(core, toolsDir, result.hosts)
-    writeFile(toolsDir / "built", result.core & "\n")
-  let libDir = root / libName
+    result.tools = buildCoreTools(daemon, toolsDir, result.hosts)
+    writeFile(toolsDir / "built", result.daemon & "\n")
+  let libDir = root / (libStem & libMode)
   result.library = libDir / (DynlibFormat % LibName)
   let given = givenLibrary()
   if given.len > 0:
@@ -175,21 +185,22 @@ proc prepare*(core: string): Built =
     removeDir(libDir)
     createDir(libDir)
     let work = getTempDir() / ("n4-hosted-" & $getCurrentProcessId())
-    let (lib, _) = buildModuleLibrary(core, work)
+    let (lib, _) = buildModuleLibrary(daemon, work)
     copyFileWithPermissions(lib, result.library)
     removeDir(work)
-    writeFile(libDir / "built", result.core & "\n" & result.storage & "\n")
-  # The roots, recomputed from the texts (pins as data): the module's contract with
-  # `lcn.storage_fetch` as the core commit has it.
-  let fetchDoc = readFile(core / "sdk/src/logos_sdk/contracts/lcn_storage_fetch.cddl")
+    writeFile(libDir / "built", result.daemon & "\n" & result.storage & "\n")
+  # The roots, recomputed from the texts (pins as data): the module's contract with the
+  # interfaces as the daemon's SDK has them.
+  var docs: seq[string]
+  for file in Interfaces:
+    docs.add(sdkContract(daemon, file))
   let set = acceptContractSet(
-    readFile(storageTree / "logos_module" / "storage_module.cddl"), [fetchDoc]
+    readFile(storageTree / "logos_module" / "storage_module.cddl"), docs
   ).valueOr:
     raise newException(CoreBuildError, "storage_module's contract set: " & error)
   result.primary = @(set.primary.root)
-  let fetchSet = acceptContractSet(fetchDoc).valueOr:
-    raise newException(CoreBuildError, "lcn.storage_fetch: " & error)
-  result.fetch = @(fetchSet.primary.root)
+  for c in set.interfaces:
+    result.implements.add(@(c.root))
 
 # -- the daemon configuration --
 
@@ -219,30 +230,29 @@ proc setOf(items: openArray[CborValue]): CborValue =
   cborArray(s)
 
 proc callerRule(b: Built): CborValue =
-  ## [DAEMON.md §7a, "Grants"] `lcn_call` may discover both views, and route to and call
+  ## [DAEMON.md §7a, "Grants"] `lcn_call` may discover each view, and route to and call
   ## the primary one.
   let full =
     setOf([cbor"discover", cbor"establish-route", cbor"renew-route", cbor"call"])
+  var scopes = @[
+    cborMap(
+      (cbor"kind", cbor"provider-access"),
+      (cbor"contract", commitmentOf(b.primary)),
+      (cbor"actions", full),
+    )
+  ]
+  for root in b.implements:
+    scopes.add(
+      cborMap(
+        (cbor"kind", cbor"provider-access"),
+        (cbor"contract", commitmentOf(root)),
+        (cbor"actions", cborArray(cbor"discover")),
+      )
+    )
   cborMap(
     (cbor"kind", cbor"allow"),
     (cbor"subject", cborMap((cbor"instances", cborArray(cbor(CliInstance))))),
-    (
-      cbor"scopes",
-      setOf(
-        [
-          cborMap(
-            (cbor"kind", cbor"provider-access"),
-            (cbor"contract", commitmentOf(b.primary)),
-            (cbor"actions", full),
-          ),
-          cborMap(
-            (cbor"kind", cbor"provider-access"),
-            (cbor"contract", commitmentOf(b.fetch)),
-            (cbor"actions", cborArray(cbor"discover")),
-          ),
-        ]
-      ),
-    ),
+    (cbor"scopes", setOf(scopes)),
   )
 
 proc hostedConfig*(): CborValue =
@@ -275,6 +285,9 @@ proc daemonConfig(d: Deployment): CborValue =
   var names: seq[CborValue]
   for n in d.hostEnvNames:
     names.add(cbor(n))
+  var implements: seq[CborValue]
+  for root in b.implements:
+    implements.add(commitmentOf(root))
   cborMap(
     (cbor"format", cbor"logos-core-nim.daemon-config.v1"),
     (
@@ -311,7 +324,7 @@ proc daemonConfig(d: Deployment): CborValue =
             ),
           ),
           (cbor"primary_contract", commitmentOf(b.primary)),
-          (cbor"implements", cborArray(commitmentOf(b.fetch))),
+          (cbor"implements", cborArray(implements)),
           (cbor"state_assignment", cbor(Instance)),
           (cbor"configuration", cbor(declaration)),
           (cbor"provisioned_configuration", cbor(encodeCbor(hostedConfig()))),

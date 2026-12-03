@@ -466,6 +466,15 @@ suite "storage_module configuration":
         )
       )
     ) == "network.nat_tuning.min_confidence_permille is at most 1000: 1001"
+    # v0.6.0 removed the setting, and with it the refusal of 0 (README, "What storage
+    # v0.6.0 changed under the frozen schema").
+    check settings(
+      network(
+        StorageConfigNetwork(
+          nat_tuning: Opt.some(StorageConfigNatTuning(max_queue_size: Opt.some(0'u32)))
+        )
+      )
+    ).isOk
     check refusal(
       network(StorageConfigNetwork(bootstrap: Opt.some(@[seed, "spr:not-one"])))
     )

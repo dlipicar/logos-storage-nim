@@ -3,7 +3,7 @@
 ## - `NO_COLOR`, by running: a hosted instance with `NO_COLOR=1` through
 ##   `module_host_env`, beside one without it. Neither's log has a colour escape, since
 ##   the module writes plain text when its standard error is not a terminal, and both
-##   answer readiness, a read and `storage.status` alike. Needs `LCN_CORE_DIR`
+##   answer readiness, a read and `storage.status` alike. Needs `LCN_DAEMON_DIR`
 ##   (`helpers/hosted.nim`); unset, that case says it did not run.
 ## - `DEBUG`, by reading: libplum's switch is read only when port mapping starts, never at
 ##   `extip`, and no test runs port mapping (the owner's ruling: nothing is sent to the
@@ -28,6 +28,10 @@ const
     "tests", "test", "examples", "example", "tools", "docs", "doc", "benchmarks",
     "testing",
   ]
+  ## The same, for directories that only a package's whole source tree has (Nix's
+  ## `nimbledeps`): Nimble's installs leave them out.
+  SkippedTrees =
+    ["constantine/benchmarks-threadpool/", "libp2p/interop/", "libp2p/simulation/"]
   ## [S6] Each lookup, as `<package>/<path>: <line>`, and why it is harmless.
   S6 = [
     (
@@ -108,6 +112,8 @@ proc lookupHits(): seq[string] =
     for path in walkDirRec(dir, relative = true):
       if not path.endsWith(".nim") or path.split(DirSep).anyIt(it in Skipped):
         continue
+      if SkippedTrees.anyIt((name & "/" & path.replace(DirSep, '/')).startsWith(it)):
+        continue
       for line in lines(dir / path):
         if line.namesLookup:
           result.add(name & "/" & path & ": " & line.strip)
@@ -143,12 +149,12 @@ suite "the environment: two log switches (plan §4.1)":
     check reads == 1
 
   test "NO_COLOR by running: a hosted instance with NO_COLOR=1 answers as one without it, and neither log has a colour escape":
-    let core = getEnv(CoreVar)
-    if core.len == 0:
-      echo "  [skipped] LCN_CORE_DIR is not set: NO_COLOR's hosted case did not run (N-4 plan §7.1)"
+    let daemon = getEnv(DaemonVar)
+    if daemon.len == 0:
+      echo "  [skipped] LCN_DAEMON_DIR is not set: NO_COLOR's hosted case did not run (N-4 plan §7.1)"
       skip()
     else:
-      let built = prepare(core)
+      let built = prepare(daemon)
       let data = content(Mi + 3, "n4.5 no-color")
       # Each instance's status and whether its read matched; not the bytes, which a
       # failure would print.

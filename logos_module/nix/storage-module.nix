@@ -25,8 +25,8 @@
 # - and storage's NIMFLAGS: `-d:disableMarchNative`, so the library runs on any CPU of
 #   its platform (corebuild's test builds take `-march=native`), and the C++ runtime for
 #   LevelDB's objects (`-lstdc++` on Linux, `-lc++` on Darwin).
-# nimble.paths then names the tree itself, as `nimble setup -l` writes it, and the SDK,
-# `<logosCore>/sdk/src`, the line corebuild puts in place of the pinned install.
+# nimble.paths then names the tree itself, as `nimble setup -l` writes it, and the two SDK
+# inputs, the lines corebuild puts in place of the tree's own.
 #
 # Upstream's stand-in git answers every command with the package version,
 # `<storage.nimble's version>-<the commit's first 8 digits>`, or `-dirty` when Nix has no
