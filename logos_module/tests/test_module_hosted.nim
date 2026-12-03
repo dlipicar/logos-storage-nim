@@ -28,8 +28,14 @@ import ./helpers/hosted
 
 const
   CloseLine = "storage_module: closing the node" ## `innernode.stop`'s, at info
-  HostEndedLine = "runtime: the Module Host of " & Instance & " ended unexpectedly"
-    ## the Runtime's diagnostic, which logosd logs at info
+  HostEndedLines = [
+    "runtime: the Module Host of " & Instance & " ended unexpectedly",
+    "runtime: the Module Host of " & Instance &
+      " ended: the carrier to the Module Host failed",
+  ]
+    ## [DECISIONS G268 (d)] The Runtime's two diagnostics of an end nobody ordered, which
+    ## logosd logs at info. Which one a kill gives is a race: on Linux a socket whose other
+    ## side ended with frames unread answers ECONNRESET, a failure of the carrier.
 
 let daemonDir = getEnv(DaemonVar)
 
@@ -41,9 +47,9 @@ proc host(d: Deployment): Pid =
   result = d.storageHost()
   doAssert result != 0, "no host holds the storage instance's state"
 
-proc waitLine(d: Deployment, line: string, offset: int64, ms: int): bool =
-  ## Whether `line` is written to logosd's standard error past `offset` within `ms`. It
-  ## reads as soon as the file grows: the caller acts on the line at once.
+proc waitLine(d: Deployment, lines: openArray[string], offset: int64, ms: int): bool =
+  ## Whether one of `lines` is written to logosd's standard error past `offset` within
+  ## `ms`. It reads as soon as the file grows: the caller acts on the line at once.
   let until = getMonoTime() + initDuration(milliseconds = ms)
   var seen = offset
   while getMonoTime() < until:
@@ -53,8 +59,9 @@ proc waitLine(d: Deployment, line: string, offset: int64, ms: int): bool =
       f.setFilePos(offset)
       let text = f.readAll()
       f.close()
-      if line in text:
-        return true
+      for line in lines:
+        if line in text:
+          return true
       seen = size
 
 proc terminated(d: Deployment, pid: Pid, mark: int64): bool =
@@ -63,9 +70,9 @@ proc terminated(d: Deployment, pid: Pid, mark: int64): bool =
   ## logs, written past `mark`. Not the instance's `host-terminated` state: the
   ## orchestrator's restart policy, on by default, realizes the instance again in a new
   ## host, and on a slow build it is back to `ready` before a poll sees the state.
-  result = pid.gone(ShutdownGraceMs) and d.waitLine(HostEndedLine, mark, CallMs)
+  result = pid.gone(ShutdownGraceMs) and d.waitLine(HostEndedLines, mark, CallMs)
   if not result:
-    checkpoint("module status: " & d.moduleStatus())
+    checkpoint("module status: " & d.moduleStatus() & "\nlogosd's log:\n" & d.logText)
 
 if daemonDir.len == 0:
   suite "storage_module over logosd (plan §7.3)":
@@ -164,7 +171,7 @@ else:
       let pid = d.host()
       let mark = getFileSize(d.errPath)
       let stop = d.startCall("storage.stop")
-      let inClose = d.waitLine(CloseLine, mark, CallMs)
+      let inClose = d.waitLine([CloseLine], mark, CallMs)
       check kill(pid, SIGKILL) == 0
       check inClose
       # The stop never answered: the host ended between the close's start and the answer.

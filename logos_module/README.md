@@ -300,7 +300,8 @@ start, every finished object is held and readable, an unfinished upload has no m
 expire by the block TTL. The suite ends the host once the close's log line is written and before the stop
 answers. The close takes a few milliseconds, so the end can come just after it. The restart policy opens
 the repository again at once, in a new host; the instance's `host-terminated` state lasts only until then,
-so the suite tells the end by logosd's log line `runtime: the Module Host of storage ended unexpectedly`.
+so the suite tells the end by logosd's log line: `runtime: the Module Host of storage ended unexpectedly`,
+or `… ended: the carrier to the Module Host failed`, when the carrier's failure came first (G268).
 
 To run it: `LCN_DAEMON_DIR=<logosd-nim checkout>`, set up with `nimble setup -l` (its `nimble.paths` names
 the core and the SDK), its sources and `nimble.lock` committed. `N4_HOSTS` builds the programs `orc`,
