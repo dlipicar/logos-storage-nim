@@ -275,17 +275,18 @@ changes.
 
 ## Running under logosd
 
-`tests/test_module_hosted` drives the module as an operator does: core's logosd, logos-module-host and
-logosctl, built from the core checkout `LCN_CORE_DIR` names, with the module's library built against
-that commit's SDK (`tests/helpers/hosted.nim`, `tools/corebuild.nim`). Its daemon configuration is the
-model for a deployment:
+`tests/test_module_hosted` drives the module as an operator does: logosd and logosctl, built from the
+logosd-nim checkout `LCN_DAEMON_DIR` names, and the logos-module-host of the core that checkout is built
+with, with the module's library built against its SDK (`tests/helpers/hosted.nim`,
+`tools/corebuild.nim`). Its daemon configuration is the model for a deployment:
 - storage_module `hosted_dynamic`, placement `process`, in `orchestration.start`, with its
   configuration declaration and a provisioned value;
 - `runtime.stop_deadline_ms` 15000 and `shutdown_grace_ms` 20000: past the stop deadline a Module Host
   is ended, and the stop deadline leaves room for the close of a large repository;
 - `transport.write_stall_timeout_ms` 10000, so a 1 MiB response is not cut off while its reader is busy;
-- an operator rule that lets `lcn_call` discover both contract views (`storage_module` and
-  `lcn.storage_fetch`) and route to and call the primary one, for `logosctl call storage_module …`;
+- `implements` with both interfaces' roots, `lcn.storage_fetch` and `lcn.metrics_source`;
+- an operator rule that lets `lcn_call` discover the three contract views (`storage_module` and the two
+  interfaces) and route to and call the primary one, for `logosctl call storage_module …`;
 - no `orchestration.restart`: the orchestrator's default policy realizes the instance again in a new
   host as soon as its host ends by itself.
 
@@ -301,9 +302,10 @@ answers. The close takes a few milliseconds, so the end can come just after it. 
 the repository again at once, in a new host; the instance's `host-terminated` state lasts only until then,
 so the suite tells the end by logosd's log line `runtime: the Module Host of storage ended unexpectedly`.
 
-To run it: `LCN_CORE_DIR=<core checkout>`, whose `src/` and `sdk/` are committed. `N4_HOSTS` builds core's
-programs `orc`, `refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and
-`orc` otherwise, so the release library goes with the release hosts. `N4_KEEP_HOSTED=1` keeps the
+To run it: `LCN_DAEMON_DIR=<logosd-nim checkout>`, set up with `nimble setup -l` (its `nimble.paths` names
+the core and the SDK), its sources and `nimble.lock` committed. `N4_HOSTS` builds the programs `orc`,
+`refc` or `orc-release`. Unset, it is `orc-release` for a `-d:release` test build and `orc` otherwise, so
+the release library goes with the release hosts. `N4_KEEP_HOSTED=1` keeps the
 deployment's directory and logs. `N4_MODULE_LIBRARY=<file>` runs a library built elsewhere, the Nix
 package's, in place of the suite's own build, whatever the test build's mode; `tools/fetch_bundle` takes
 it too, and names it in the bundle's `build.txt`. `tests/test_env_switches` uses the same harness for

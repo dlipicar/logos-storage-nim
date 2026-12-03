@@ -1,8 +1,8 @@
-## The lifecycle over core's binaries (plan §7.3; G430, G432): storage_module as a
-## `hosted_dynamic` operator instance of core's logosd, which the orchestrator starts,
-## driven as an operator drives it, with `logosctl` and `logosctl call` through `lcn_call`.
-## The builds and the daemon configuration are `helpers/hosted.nim`'s; `LCN_CORE_DIR`
-## names the core checkout, and unset, the suite says it did not run.
+## The lifecycle over the daemon's binaries (plan §7.3; G430, G432): storage_module as a
+## `hosted_dynamic` operator instance of logosd, which the orchestrator starts, driven as an
+## operator drives it, with `logosctl` and `logosctl call` through `lcn_call`. The builds
+## and the daemon configuration are `helpers/hosted.nim`'s; `LCN_DAEMON_DIR` names the
+## logosd-nim checkout, and unset, the suite says it did not run.
 ##
 ## The cases run in order over one session, as one deployment's life: the status, an
 ## object through the upload and download sessions, logosd's restart, `storage.stop` then
@@ -31,7 +31,7 @@ const
   HostEndedLine = "runtime: the Module Host of " & Instance & " ended unexpectedly"
     ## the Runtime's diagnostic, which logosd logs at info
 
-let coreDir = getEnv(CoreVar)
+let daemonDir = getEnv(DaemonVar)
 
 proc ms(since: MonoTime): int64 =
   (getMonoTime() - since).inMilliseconds
@@ -67,20 +67,20 @@ proc terminated(d: Deployment, pid: Pid, mark: int64): bool =
   if not result:
     checkpoint("module status: " & d.moduleStatus())
 
-if coreDir.len == 0:
-  suite "storage_module over core's logosd (plan §7.3)":
-    test "skipped: LCN_CORE_DIR is not set":
-      echo "  [skipped] LCN_CORE_DIR is not set: the lifecycle over core's binaries did not run (N-4 plan §7.3)"
+if daemonDir.len == 0:
+  suite "storage_module over logosd (plan §7.3)":
+    test "skipped: LCN_DAEMON_DIR is not set":
+      echo "  [skipped] LCN_DAEMON_DIR is not set: the lifecycle over logosd did not run (N-4 plan §7.3)"
       skip()
 else:
-  let built = prepare(coreDir)
-  echo "  core ", built.core, " (", built.hosts, "), storage ", built.storage
+  let built = prepare(daemonDir)
+  echo "  daemon ", built.daemon, " (", built.hosts, "), storage ", built.storage
   var d = newDeployment(built, "n4h")
   let big = content(3 * Mi + 7, "n4.5 hosted big")
   let one = content(1, "n4.5 hosted one")
   var bigCid, oneCid, peerId: string
 
-  suite "storage_module over core's logosd (plan §7.3)":
+  suite "storage_module over logosd (plan §7.3)":
     suiteTeardown:
       d.release()
       if not existsEnv("N4_KEEP_HOSTED"):

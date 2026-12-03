@@ -28,9 +28,10 @@
 ##
 ##     nim c -r -d:release logos_module/tools/fetch_bundle.nim <core checkout> <bundle dir>
 ##
-## The library is built with the SDK of the core it is tested under (`corebuild.nim`).
-## The core checkout's `sdk/` must be committed, since `core-commit` names it. After the
-## move to the module's repository: `nimble fetchBundle`.
+## The library is built with the SDK of the core it is tested under, the one the core
+## checkout's `nimble.paths` names (`corebuild.nim`). The checkout's `nimble.lock` must be
+## committed, since `core-commit` names the SDK by it. After the move to the module's
+## repository: `nimble fetchBundle`.
 
 import std/[json, os, sequtils, strutils]
 
@@ -189,7 +190,7 @@ proc main() =
   let outDir = absolutePath(paramStr(2))
   let commit =
     try:
-      coreCommit(core, ["sdk"])
+      checkoutCommit(core, "logos_core", ["nimble.lock"])
     except CoreBuildError as e:
       die(e.msg)
   if dirExists(outDir):
