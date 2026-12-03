@@ -28,6 +28,10 @@ const
     "tests", "test", "examples", "example", "tools", "docs", "doc", "benchmarks",
     "testing",
   ]
+  ## The same, for directories that only a package's whole source tree has (Nix's
+  ## `nimbledeps`): Nimble's installs leave them out.
+  SkippedTrees =
+    ["constantine/benchmarks-threadpool/", "libp2p/interop/", "libp2p/simulation/"]
   ## [S6] Each lookup, as `<package>/<path>: <line>`, and why it is harmless.
   S6 = [
     (
@@ -107,6 +111,8 @@ proc lookupHits(): seq[string] =
   for (name, dir) in packageDirs():
     for path in walkDirRec(dir, relative = true):
       if not path.endsWith(".nim") or path.split(DirSep).anyIt(it in Skipped):
+        continue
+      if SkippedTrees.anyIt((name & "/" & path.replace(DirSep, '/')).startsWith(it)):
         continue
       for line in lines(dir / path):
         if line.namesLookup:

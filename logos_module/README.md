@@ -428,9 +428,9 @@ now do something else than at `ca6b8687`. Where a comment in the schema says oth
 discovery.
 
 **At each bump of storage,** diff `storage/conf.nim` and where its settings are read: removed settings,
-defaults, descriptions, validation. Record here each change of effect under the frozen schema. One that
-makes a frozen-valid value fail `_init`, or changes what an absent member does, is decided before the
-bump merges.
+defaults, descriptions, validation. Record here each change of effect under the frozen schema. The baseline
+is every value that a released version accepted under the same schema commitment: a change that makes one
+fail `_init`, or changes what an absent member does, is decided before the bump merges.
 
 ## `library_version` in a build without storage's git history
 
