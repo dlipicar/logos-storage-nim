@@ -19,9 +19,9 @@
   inputs = {
     # The language-neutral SDK base (Nim overlay, nixpkgs, lcn_storage_fetch.cddl,
     # lcn_metrics_source.cddl, logos_sdk_common) and the Nim module-kit SDK (logos_sdk, lcn-gen).
-    logos-sdk-common.url = "github:logos-co/logos-sdk-common/1da5c8cf87a5e8f35c05389511dbaa4234d1f1bd";
+    logos-sdk-common.url = "github:logos-co/logos-sdk-common/e701e580de3b497ed4d1d22a11bc7292c000124c";
     logos-sdk-nim = {
-      url = "github:logos-co/logos-sdk-nim/bd6c67f7a2ca3abf1c07b9e3be0fbad65a466ed7";
+      url = "github:logos-co/logos-sdk-nim/ca32af69b9e5ca02d594635117820c82f8b9da66";
       inputs.nixpkgs.follows = "logos-sdk-common/nixpkgs";
     };
     # Common pins storage's own nixpkgs commit (release-25.11), and its Nim overlay builds
