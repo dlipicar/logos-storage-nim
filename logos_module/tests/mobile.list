@@ -1,0 +1,17 @@
+# Which of storage_module's suites run on a phone [DECISIONS G938]; logos-sdk-common's
+# tools/mobile.py documents the form and checks it (the flake's `mobile-list` check). Unlike the
+# three Nim SDK repositories, storage's phone runs build only the suites marked `run`: each one is
+# the whole storage library, and M2.5 asks for the contract suite (mobile plan §4).
+android,ios test_contract_freeze skip reads the frozen contracts from git and the source tree; no platform code (the desktop check runs it)
+android,ios test_env_switches skip runs a hosted instance under logosd and logosctl, programs of the host
+android,ios test_innernode skip not in M2.5, which runs the contract suite; the inner node is under test_storage_module
+android,ios test_installs_match_lock skip checks the host's Nimble installs against storage's nimble.lock
+android,ios test_module_config skip not in M2.5, which runs the contract suite; pure configuration rules
+android,ios test_module_cycles skip counts descriptors, threads and malloc with the host's own calls (helpers/proccounts); not in M2.5
+android,ios test_module_data skip not in M2.5, which runs the contract suite
+android,ios test_module_fetch skip not in M2.5, which runs the contract suite; helper nodes on threads of their own
+android,ios test_module_hosted skip runs logosd, logosctl and logos-module-host, programs of the host
+android,ios test_module_mix skip not in M2.5, which runs the contract suite; four helper nodes and a mix network
+android,ios test_readiness skip not in M2.5, which runs the contract suite
+android,ios test_storage_module run
+android,ios test_switch_set_current skip runs `nim dump`, the host's compiler

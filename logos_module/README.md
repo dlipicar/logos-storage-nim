@@ -319,6 +319,30 @@ package's, in place of the suite's own build, whatever the test build's mode; `t
 it too, and names it in the bundle's `build.txt`. `tests/test_env_switches` uses the same harness for
 its `NO_COLOR` case.
 
+## One process: one live instance, closed hooks, and `rand()`
+
+On a phone the module shares the app's process with core's Runtime and the other modules' libraries, and
+on a Linux desktop several `direct_dynamic` modules can share logosd's. Three things follow.
+
+- **One live instance per process** ([DECISIONS G111, G935]). Storage keeps process-wide state (its
+  log sink, chronos' dispatcher, the libp2p and lsquic globals), so while one instance is live, a second
+  `_init` is refused with `LOGOS_ERR_MODULE`, "another instance is live in this process", before it
+  touches anything: no state directory, thread or descriptor of its own, and the first instance runs on.
+  After the first one's `_destroy` a new instance may start, as the suites' do one after another.
+  `tests/test_storage_module` checks both.
+- **BoringSSL's allocator hooks are closed** ([DECISIONS G934]). BoringSSL, which storage carries for
+  lsquic, declares `OPENSSL_memory_alloc`, `_free` and `_get_size` weak and undefined on ELF, so another
+  library in the process that defines them would take over BoringSSL's allocations. `link/hidden.c` is in
+  the link beside the version script on every ELF target (the Linux desktop and Android): it makes the
+  three references hidden, so the linker binds them to nothing inside the library. The Nix builds check
+  the result with `link/closed-hooks.sh`, which refuses any `OPENSSL_memory_*` entry in the dynamic
+  table, with no name allowed. Never `--defsym` (it crashes under ld.bfd) and never
+  `-z nodynamic-undefined-weak` (it changes every other weak reference). Mach-O has no such hooks: the
+  macOS and iOS builds name none, and the iOS build says so.
+- **Loading the library reseeds libc's `rand()`:** lsquic's `lsquic_global_init` calls `srand` with a seed
+  from `RAND_bytes` when the library loads, process-wide, so a host's `rand()` sequence does not survive
+  the load.
+
 ## The Nix package
 
 `flake.nix`, in this directory, builds the module with Nix: `packages.<system>.storage-module` for
@@ -359,6 +383,47 @@ x86_64-linux, aarch64-linux and aarch64-darwin, against the split Logos Core SDK
   core that runs it.
 - **The suites run the package's library** with `N4_MODULE_LIBRARY=<package>/lib/liblogos_storage_module.dylib`
   (`.so` on Linux), as above.
+- **On Linux the link carries `link/hidden.c`** and the build runs `link/closed-hooks.sh` on the library
+  ([DECISIONS G934], above). `legacyPackages.<system>.controls.storage-module-open-hooks` is the same
+  build without it, which must fail; `checks.<system>.closed-hooks-planted` runs the check over two small
+  libraries, one closed and one open.
+
+## Phones: Android and iOS
+
+The module builds for Android x86_64 and arm64 (API 33) and for arm64 iOS devices and the arm64
+simulator (iOS 15.0), with the same switches as the desktop package: refc, release, storage's
+`-d:disableMarchNative`, the kit's export list, its own `NimMain` prefix, no signal handlers. Storage is
+wrapped as it is: each native dependency's flags come from the caller, here, and no upstream source
+changes ([DECISIONS G936, G937]).
+
+- **Android** (`nix/android.nix`, on x86_64-linux, where logos-sdk-common has the NDK):
+
+      nix build '…?dir=logos_module#storage-module-android-x86_64'   # and -arm64
+
+  gives `lib/liblogos_storage_module.so`, linked by the NDK's clang and lld with the version script,
+  `link/hidden.c`, the NDK's static C++ runtime (`-lc++_static -lc++abi`, so the app ships no
+  `libc++_shared.so`), SQLite without runtime loadable extensions (`-DSQLITE_OMIT_LOAD_EXTENSION`, so
+  no `dlopen`/`dlsym`), and 16 KiB pages. The build uses unwrapped Nim's config without nixpkgs' host
+  `os`/`cpu` overrides so `config.nims` sees the target Android ABI, then runs `link/closed-hooks.sh`
+  and logos-sdk-common's audit of a library for a phone (`mobile-audit`, G910) and keeps both in
+  `build.txt`. `legacyPackages.x86_64-linux.controls.storage-module-android-x86_64-open-hooks` is the
+  planted control.
+- **iOS** (`nix/ios.nix`, on aarch64-darwin): Xcode is the one input Nix does not pin, so the build
+  happens when the app runs, outside any Nix shell:
+
+      nix run '…?dir=logos_module#build-ios-storage-module' -- build/ios
+
+  writes `iphoneos/LogosStorageModule.framework` and `iphonesimulator/LogosStorageModule.framework`
+  (also with `-DSQLITE_OMIT_LOAD_EXTENSION`), each audited, and `build.txt`, which also says what the
+  symbol tables hold of BoringSSL's hooks (nothing).
+- **LevelDB's configure is skipped on both:** its package runs `cmake` on its vendored tree at compile
+  time unless `build/Makefile` exists, and the result is never on the include path. The phone builds put a
+  stub there, as storage's own Windows build does.
+- **The tests:** `tests/mobile.list` names what runs on a phone: `test_storage_module`, the contract
+  suite, on both platforms. Every other suite says why it does not (a host program, `git`, `nim dump`, or
+  the step it belongs to). `nix run '…#test-android'` runs it on the x86_64 emulator (x86_64-linux;
+  `storage-module-android-suites-arm64` builds and checks the arm64 programs, which nothing runs) and `nix run '…#test-ios'` on the simulator, by logos-sdk-common's
+  runners. As on the desktop, the suite compiles the module into the test program.
 
 ## The contract's versions, and the frozen configuration schema
 

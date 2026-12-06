@@ -25,7 +25,10 @@ switch("define", "chronicles_log_level=TRACE")
 # Addition 2 [IMPL, plan §3.1]: the C++ runtime for LevelDB's objects. nixpkgs' Nim
 # links them through the C compiler, as storage's own Nix build knows
 # (nix/default.nix, NIMFLAGS). Harmless where the runtime is linked already.
-when defined(linux):
+# Nim's `linux` holds for Android and its `macosx` for iOS [DECISIONS G936]: iOS takes the
+# system's libc++ as macOS does, and an Android build takes the NDK's static libc++ from its
+# caller's switches (nix/android.nix), since a phone library may need no `libstdc++.so`.
+when defined(linux) and not defined(android):
   switch("passL", "-lstdc++")
 elif defined(macosx):
   switch("passL", "-lc++")
