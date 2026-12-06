@@ -1,9 +1,11 @@
 ## storage_module through its exported C symbols, in process (plan §7.1), as an ABI
 ## caller makes the calls: `_MODULE_init` with a configuration input, the node's
 ## methods, the info methods, `storage.stop` then `storage.start`, the readiness
-## events, refused configurations, and `_MODULE_destroy` with its time.
+## events, refused configurations, `_MODULE_destroy` with its time, and a second live
+## instance refused (G111, G935).
 ##
 ## Loopback only (`helpers/kitcalls`): nothing asks the LAN's router for anything.
+## The contract suite on the phones too (`tests/mobile.list`, G938).
 
 when not defined(lcnKitStrictDestroy):
   {.
@@ -12,6 +14,8 @@ when not defined(lcnKitStrictDestroy):
   .}
 
 import std/[monotimes, os, strutils, times]
+when defined(linux):
+  import std/sequtils
 
 import pkg/libp2p/cid
 import pkg/unittest2
@@ -294,3 +298,53 @@ suite "storage_module through its C symbols":
       echo "  measured: destroy right after init ", took.inMilliseconds, " ms"
       check took < initDuration(seconds = 5)
     check fileExists(dir / "key")
+
+when defined(linux):
+  proc openCounts(): (int, int) =
+    ## The process's open descriptors and threads (Linux and Android's /proc).
+    (toSeq(walkDir("/proc/self/fd")).len, toSeq(walkDir("/proc/self/task")).len)
+
+suite "one live instance per process (G111, G935)":
+  test "a second live instance is refused before it touches anything":
+    let first = freshDir("first")
+    let second = freshDir("second")
+    var a, b: ptr LogosModuleContext
+    let (code, message) = initModule(first, aloneConfig(), a)
+    checkpoint message
+    check code == 0
+    check a != nil
+    check waitReady(a)
+    when defined(linux):
+      let before = openCounts()
+
+    let (refusedCode, refusal) = initModule(second, aloneConfig(), b)
+    check refusedCode == ord(ecModule)
+    check refusal == LiveRefusal
+    check b == nil
+    # Nothing in its state directory: no key, no repository.
+    var written = 0
+    for _ in walkDir(second):
+      inc written
+    check written == 0
+    when defined(linux):
+      # The refused instance's module thread is gone, and it left no descriptor.
+      var after = openCounts()
+      let deadline = getMonoTime() + initDuration(seconds = 5)
+      while after != before and getMonoTime() < deadline:
+        sleep(50)
+        after = openCounts()
+      checkpoint "descriptors and threads before " & $before & ", after " & $after
+      check after == before
+
+    # The first one runs on, and answers.
+    check status(a).nodeOf ==
+      StorageStatusResponseARMapNodePeersReadinessNodeChoiceKind.Running
+    smDestroy(a)
+
+    # Once it is destroyed, the next one starts.
+    let (againCode, againMessage) = initModule(second, aloneConfig(), b)
+    checkpoint againMessage
+    check againCode == 0
+    check b != nil
+    check waitReady(b)
+    smDestroy(b)

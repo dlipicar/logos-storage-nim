@@ -11,7 +11,7 @@
 
 {.push raises: [], gcsafe.}
 
-import std/[locks, sets, strutils]
+import std/[atomics, locks, sets, strutils]
 from std/times import Time
 
 import pkg/chronos
@@ -264,7 +264,17 @@ proc runStop(
 
 # Lifecycle ---------------------------------------------------------------------------
 
-proc initModule(
+const LiveRefusal* =
+  "storage_module: another instance is live in this process (one live instance per process)"
+
+var liveInstance: Atomic[bool]
+  ## [DECISIONS G111, G935] One live instance per process: taken by an `_init` before it
+  ## touches anything, given back when that `_init` fails or its instance is destroyed. A
+  ## second instance would share the log sink, the metrics registry and storage's other
+  ## process-wide state with the first; one after the other they are fine
+  ## (tests/test_module_cycles).
+
+proc initInstance(
     _: type StorageModule, init: ModuleInit, config: StorageConfiguration
 ): Future[Result[StorageModule, InvocationFailure]] {.async: (raises: []).} =
   ## §3.3 and §3.4: the configuration, the log sink, then the inner node's start.
@@ -296,6 +306,20 @@ proc initModule(
     )
   R.ok(m)
 
+proc initModule(
+    _: type StorageModule, init: ModuleInit, config: StorageConfiguration
+): Future[Result[StorageModule, InvocationFailure]] {.async: (raises: []).} =
+  ## [G111, G935] A second live instance is refused with `ecModule` before it touches
+  ## anything: no log sink, no state directory, no node.
+  type R = Result[StorageModule, InvocationFailure]
+  var free = false
+  if not liveInstance.compareExchange(free, true):
+    return R.err(failure(ecModule, LiveRefusal))
+  let made = await StorageModule.initInstance(init, config)
+  if made.isErr:
+    liveInstance.store(false)
+  made
+
 proc destroyModule(m: StorageModule) {.async: (raises: []).} =
   ## §3.8 without a preparation: cancel every transfer at once, end the waiting reads
   ## and the module's own downloads, and the poll;
@@ -317,6 +341,7 @@ proc destroyModule(m: StorageModule) {.async: (raises: []).} =
     closeMs = report.closeMs,
     totalMs = int64((Moment.now() - began).milliseconds),
     openAfter = $report.openAfter
+  liveInstance.store(false)
 
 # storage.start, storage.stop, storage.status -----------------------------------------
 
