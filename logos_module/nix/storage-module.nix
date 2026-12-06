@@ -44,6 +44,13 @@
 # and after it, that the output holds neither core's strict-destroy marker nor its
 # test-hook marker (core's flake.nix, the deployment outputs' check; G438).
 #
+# [DECISIONS G934] On every ELF target, `link/hidden.c` is linked beside the version script: it
+# closes BoringSSL's three weak allocator hooks (`OPENSSL_memory_alloc`, `_free`, `_get_size`), so
+# no other library in the process can define them and capture storage's BoringSSL allocator.
+# `link/closed-hooks.sh` then refuses the library if its dynamic table names any
+# `OPENSSL_memory_*` symbol; `checks.closed-hooks-planted` shows it refusing a library linked
+# without the object. Mach-O has no such hooks, and the Darwin build is as before.
+#
 # The output, as tools/fetch_bundle.nim lays out a bundle's:
 # - lib/liblogos_storage_module.{dylib,so};
 # - configuration-declaration.cbor: the configuration declaration as a host
@@ -59,6 +66,9 @@
   # Storage's whole tree, with `rev` when it is a clean git checkout (a flake's
   # `sourceInfo`).
   src,
+  # [G934] false links the library without link/hidden.c on an ELF target: the planted control,
+  # which link/closed-hooks.sh must refuse (the flake's `legacyPackages.<system>.controls`).
+  closeHooks ? true,
 }:
 let
   lib = pkgs.lib;
@@ -70,7 +80,9 @@ let
     if hostPlatform.isDarwin then
       "--passL:-Wl,-exported_symbols_list,logos_module/generated/storage_module_kit.exports"
     else
-      "--passL:-Wl,--version-script=logos_module/generated/storage_module_kit.map";
+      "--passL:-Wl,--version-script=logos_module/generated/storage_module_kit.map"
+      # [G934] The closed hooks, beside the version script (built in buildPhase).
+      + lib.optionalString (hostPlatform.isElf && closeHooks) " --passL:$TMPDIR/closed-hooks.o";
 
   # [DECISIONS G651; quick-gate end-list item 2] Lay out storage's nimble.lock entries with
   # core/SDK's safe dir-name rule without modifying upstream's `../../nix/default.nix`:
@@ -167,11 +179,21 @@ storage.overrideAttrs (old: {
     echo '--path:"${logosSdkCommon}"' >> nimble.paths
     echo '--path:"${logosSdk}"' >> nimble.paths
     mkdir -p build
+  ''
+  + lib.optionalString (hostPlatform.isElf && closeHooks) ''
+    $CC -O2 -fPIC -c -o $TMPDIR/closed-hooks.o logos_module/link/hidden.c
+  ''
+  + ''
     nim c --hints:off --mm:refc -d:release -d:noSignalHandler \
       --import:logos_sdk_common/base/hostsignals $NIMFLAGS \
       ${exportsFlag} --app:lib --nimMainPrefix:liblogos_storage_module \
       --nimcache:$TMPDIR/nimcache-library -o:build/liblogos_storage_module.${ext} \
       logos_module/src/storage_module.nim
+  ''
+  + lib.optionalString hostPlatform.isElf ''
+    bash logos_module/link/closed-hooks.sh nm build/liblogos_storage_module.${ext}
+  ''
+  + ''
     nim c -r --hints:off --mm:refc -d:release $NIMFLAGS \
       --nimcache:$TMPDIR/nimcache-declaration -o:$TMPDIR/declaration \
       logos_module/tools/declaration.nim \
@@ -204,6 +226,12 @@ storage.overrideAttrs (old: {
     done
     runHook postInstall
   '';
+
+  # The locked dependencies as the configure phase lays them out (G651), for the phone builds
+  # (nix/ios.nix). Not part of the derivation.
+  passthru = (old.passthru or { }) // {
+    lockDeps = deps;
+  };
 
   meta = old.meta // {
     description = "storage_module: Logos Storage as a Logos Core module (the library and its configuration declaration)";
